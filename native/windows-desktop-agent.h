@@ -3,6 +3,7 @@
 #include <thread>
 #include <chrono>
 #include "capture-pacing.h"
+#include "desktop-duplication.h"
 #include <atomic>
 #include <mutex>
 #include "windows-desktop-epoch.h"
@@ -15,6 +16,7 @@ struct AgentState {
   std::mutex layoutMutex;
   RECT layout{};
   FrameHeader* frame=nullptr;
+  inputsecurity::Handle frameReady;
 };
 inline bool activeSession(DWORD session) {
   if(session!=WTSGetActiveConsoleSessionId())return false;
@@ -48,10 +50,19 @@ inline void captureDesktop(AgentState& state,const std::wstring& desktop,DWORD s
   using Clock=std::chrono::steady_clock;
   using TimerTicks=std::chrono::duration<int64_t,std::ratio<1,10000000>>;
   auto started=Clock::now();
-  while(!state.stopped&&state.granted&&state.epoch.matches(epoch)&&activeSession(session)&&activeDesktop()==desktop&&
-        GetTickCount64()-state.heartbeat.load()<=inputwire::leaseMs) {
+  const bool ordinary = _wcsicmp(desktop.c_str(), L"Default") == 0;
+  std::unique_ptr<nearlinkdxgi::Capture> duplication;
+  ULONGLONG retryAt=0, lastPublished=0;
+  bool haveDxgiFrame=false;
+  // Do not carry a duplication object or its last frame across an epoch.
+  auto valid = [&] {
+    return !state.stopped && state.granted && state.epoch.matches(epoch) &&
+      GetTickCount64()<=state.heartbeat.load()+inputwire::leaseMs &&
+      activeSession(session) && activeDesktop()==desktop;
+  };
+  while(valid()) {
     RECT layout;{std::lock_guard<std::mutex> guard(state.layoutMutex);layout=state.layout;}
-    if(!displayRectangle(layout)){Sleep(20);continue;}
+    if(!initialized && !displayRectangle(layout)){Sleep(20);continue;}
     if(!initialized||!EqualRect(&layout,&selected)) {
       if(initialized)break; // Recreate with a new epoch, invalidating queued input.
       selected=layout;screen=GetDC(nullptr);canvas=CreateCompatibleDC(screen);
@@ -62,7 +73,43 @@ inline void captureDesktop(AgentState& state,const std::wstring& desktop,DWORD s
       if(!screen||!canvas||!bitmap)break;original=SelectObject(canvas,bitmap);initialized=true;
     }
     const int width=selected.right-selected.left,height=selected.bottom-selected.top;
-    if(BitBlt(canvas,0,0,width,height,screen,selected.left,selected.top,SRCCOPY|CAPTUREBLT)) {
+    auto publish = [&](const BYTE* data, size_t stride, bool dxgi) {
+      // Desktop changes, reconfiguration or lease expiry may race GPU readback.
+      if (!valid()) return;
+      auto* header=state.frame;
+      InterlockedIncrement(&header->generation);
+      header->signature=magic;header->width=width;header->height=height;
+      header->bytes=width*height*4;header->desktopEpoch=epoch;
+      header->secure=!ordinary;header->dxgi=dxgi;
+      if (data) nearlinkdxgi::Capture::copyRows(
+        reinterpret_cast<BYTE*>(header)+sizeof(FrameHeader),data,stride,size_t(width)*4,height);
+      header->timestamp=lastPublished=GetTickCount64();
+      MemoryBarrier();InterlockedIncrement(&header->generation);
+      if (state.frameReady) SetEvent(state.frameReady.value);
+    };
+    if (ordinary && !duplication && GetTickCount64()>=retryAt) {
+      auto next=std::make_unique<nearlinkdxgi::Capture>();
+      if (next->open({selected.left,selected.top},width,height) &&
+          EqualRect(&next->desktop,&selected)) duplication=std::move(next);
+      else retryAt=GetTickCount64()+5000;
+      if (!valid()) break;
+    }
+    bool gdi=!duplication;
+    if (duplication) {
+      const auto result=duplication->read(6,[&](const BYTE* data,size_t stride){
+        publish(data,stride,true);
+      });
+      if (result==nearlinkdxgi::Read::lost) {
+        duplication.reset();haveDxgiFrame=false;gdi=true;
+        retryAt=GetTickCount64()+2000;
+      } else if (result==nearlinkdxgi::Read::idle) {
+        // A timeout is normal on a static desktop. Bootstrap with GDI until
+        // DXGI has pixels, then keep the current epoch alive at low cadence.
+        if (!haveDxgiFrame) gdi=true;
+        else if (GetTickCount64()-lastPublished>=100) publish(nullptr,0,true);
+      } else haveDxgiFrame=true;
+    }
+    if(gdi && BitBlt(canvas,0,0,width,height,screen,selected.left,selected.top,SRCCOPY|CAPTUREBLT)) {
       CURSORINFO cursor{sizeof(cursor)};
       if(GetCursorInfo(&cursor)&&(cursor.flags&CURSOR_SHOWING)) {
         ICONINFO shape{};if(GetIconInfo(cursor.hCursor,&shape)) {
@@ -71,12 +118,8 @@ inline void captureDesktop(AgentState& state,const std::wstring& desktop,DWORD s
           if(shape.hbmMask)DeleteObject(shape.hbmMask);if(shape.hbmColor)DeleteObject(shape.hbmColor);
         }
       }
-      GdiFlush();auto header=state.frame;
-      InterlockedIncrement(&header->generation);
-      header->signature=magic;header->width=width;header->height=height;header->bytes=width*height*4;
-      header->desktopEpoch=epoch;header->timestamp=GetTickCount64();header->secure=_wcsicmp(desktop.c_str(),L"Winlogon")==0;
-      memcpy(reinterpret_cast<BYTE*>(header)+sizeof(FrameHeader),pixels,header->bytes);
-      MemoryBarrier();InterlockedIncrement(&header->generation);
+      GdiFlush();
+      publish(static_cast<const BYTE*>(pixels),size_t(width)*4,false);
     }
     const auto elapsed=std::chrono::duration_cast<TimerTicks>(Clock::now()-started).count();
     const auto wait=captureWaitTicks(elapsed);
@@ -89,7 +132,7 @@ inline void captureDesktop(AgentState& state,const std::wstring& desktop,DWORD s
     }
     started=Clock::now();
   }
-  clear();SetThreadDesktop(originalDesktop);CloseDesktop(target);
+  duplication.reset();clear();SetThreadDesktop(originalDesktop);CloseDesktop(target);
 }
 inline int runAgent(const std::wstring& pipeName,DWORD servicePid,uint64_t created,
                     const std::string& nonce,const std::wstring& mappingName) {
@@ -106,12 +149,13 @@ inline int runAgent(const std::wstring& pipeName,DWORD servicePid,uint64_t creat
   inputsecurity::Handle mapping(OpenFileMappingW(FILE_MAP_WRITE,FALSE,mappingName.c_str()));
   AgentState state;state.frame=mapping?static_cast<FrameHeader*>(MapViewOfFile(mapping.value,FILE_MAP_WRITE,0,0,mappingBytes)):nullptr;
   if(!state.frame)return 24;
+  state.frameReady.reset(OpenEventW(EVENT_MODIFY_STATE,FALSE,(mappingName+L"-ready").c_str()));
   std::thread capture([&]{while(!state.stopped){const auto desktop=activeDesktop();if(state.granted&&!desktop.empty()){std::thread worker([&]{captureDesktop(state,desktop,session);});worker.join();}else Sleep(20);}});
   initKeys();uint64_t sequence=0;std::string authority;std::wstring inputDesktop;
   HDESK inputHandle=nullptr;bool closed=false;
   uint32_t inputEpoch=0,inputStage=0,requested=0,queued=0,error=0;
   while(!closed&&WaitForSingleObject(owner.value,0)==WAIT_TIMEOUT) {
-    if(state.granted&&(!activeSession(session)||GetTickCount64()-state.heartbeat.load()>inputwire::leaseMs)) {
+    if(state.granted&&(!activeSession(session)||GetTickCount64()>state.heartbeat.load()+inputwire::leaseMs)) {
       state.control=false;state.granted=false;release();
     }
     Request request;DWORD count=0;

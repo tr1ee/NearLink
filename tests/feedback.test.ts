@@ -97,3 +97,31 @@ test("跨机采集时间相差 29 秒时保留真实本地呈现时长", () => {
   assert.equal(m.receiveToPresentMs, 28);
   assert.equal(m.submitToDisplayMs, 24);
 });
+test("缺失原生结果不回执，也不计入已提交的按键、移动和点击", async () => {
+  const ack: string[] = [];
+  const receiver = new BoundedInputReceiver(
+    async () => undefined,
+    (error) => {
+      throw error;
+    },
+    undefined,
+    (event) => ack.push(event.type),
+  );
+  receiver.push({ type: "key", code: "KeyW", down: true, physical: true });
+  receiver.push({ type: "relative", dx: 5, dy: -3 });
+  receiver.push({
+    type: "button",
+    x: 0.5,
+    y: 0.5,
+    button: 0,
+    down: true,
+    seq: 1,
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(ack, []);
+  assert.equal(receiver.buttons.unavailable, 3);
+  assert.equal(receiver.buttons.appliedKeys, 0);
+  assert.equal(receiver.buttons.appliedRelativeMoves, 0);
+  assert.equal(receiver.buttons.appliedDown, 0);
+  receiver.stop();
+});

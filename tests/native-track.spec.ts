@@ -32,7 +32,7 @@ test("独立采集进程通过隔离 preload 传输 1080p 服务帧，取消时�
    if(!count++)return undefined;
    const frame=new Uint8Array(1920*1080*4);
    frame.fill(255,0,1920*50*4);
-   return {frame:frame.buffer,width:1920,height:1080,epoch:7,secure:false};
+   return {frame:frame.buffer,width:1920,height:1080,epoch:count>12?8:7,secure:count>12,dxgi:count<=12,notified:true,ageMs:2};
  };`,
   );
   await writeFile(
@@ -64,6 +64,7 @@ test("独立采集进程通过隔离 preload 传输 1080p 服务帧，取消时�
     const result = await page.evaluate(async () => {
       const video = document.querySelector("video")!;
       const controller = new AbortController();
+      const paths = new Set<string>();
       let frames = 0,
         failed = false,
         epoch = 0;
@@ -74,7 +75,8 @@ test("独立采集进程通过隔离 preload 传输 1080p 服务帧，取消时�
         () => {
           failed = true;
         },
-        (e: number) => {
+        (e: number, secure: boolean, dxgi: boolean, age: number) => {
+          paths.add([e, secure, dxgi, age].join("/"));
           frames++;
           epoch = e;
         },
@@ -92,11 +94,12 @@ test("独立采集进程通过隔离 preload 传输 1080p 服务帧，取消时�
         height = video.videoHeight;
       controller.abort();
       track.stop();
-      return { failed, frames, epoch, width, height, pixel };
+      return { failed, frames, epoch, width, height, pixel, paths: [...paths] };
     });
     expect(result).toMatchObject({
       failed: false,
-      epoch: 7,
+      epoch: 8,
+      paths: ["7/false/true/2", "8/true/false/2"],
       width: 1920,
       height: 1080,
       pixel: 255,

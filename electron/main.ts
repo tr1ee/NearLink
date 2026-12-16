@@ -220,7 +220,10 @@ function createWindow(
       syncRemoteDock(win, true);
     });
     win.on("closed", () => syncRemoteDock(win, false));
+    win.webContents.on("render-process-gone", stopLocalMotion);
+    win.webContents.on("did-start-loading", stopLocalMotion);
     win.on("blur", () => {
+      stopLocalMotion();
       syncRemoteDock(win, false);
       mediaEvent(kind, "blur");
       send(win, "release", null);
@@ -333,6 +336,14 @@ function showHome() {
   if (!home || home.isDestroyed()) home = createWindow("home");
   home.show();
   home.focus();
+}
+let localMotion:
+  { sessionId: string; timer: ReturnType<typeof setInterval> } | undefined;
+function stopLocalMotion() {
+  if (!localMotion) return;
+  clearInterval(localMotion.timer);
+  localMotion = undefined;
+  runtime.native?.setMotion?.({ enabled: false });
 }
 function showRemote() {
   if (!runtime.session || runtime.session.role !== "controller") return;
@@ -479,6 +490,13 @@ async function initialize() {
   updater.on("state", (state) => broadcast("updates", state));
   runtime.on("state", (s) => {
     if (
+      localMotion &&
+      (s.session?.id !== localMotion.sessionId ||
+        s.session?.state !== "connected" ||
+        s.session?.viewOnly)
+    )
+      stopLocalMotion();
+    if (
       dxgi &&
       (s.session?.id !== dxgi.sessionId ||
         s.session.displayId !== dxgi.displayId ||
@@ -505,6 +523,8 @@ async function initialize() {
         configuredFps: m.configuredFps,
         captureFps: m.captureFps,
         captureBackend: m.captureBackend,
+        serviceCapture: m.serviceCapture,
+        serviceFrameAgeMs: m.serviceFrameAgeMs,
         captureFallback: m.captureFallback,
         encodeFps: m.encodeFps,
         decodeFps: m.decodeFps,
@@ -580,7 +600,10 @@ async function initialize() {
     updateTray();
   });
   runtime.on("lock", (v) => {
-    if (v) stopDxgi();
+    if (v) {
+      stopLocalMotion();
+      stopDxgi();
+    }
     broadcast("lock", v);
   });
   runtime.openBenchmark = async (display) => {
@@ -965,6 +988,41 @@ async function initialize() {
             ? runtime.input(args[1])
             : "unauthorized";
         return args[2] === true ? result : result === "applied";
+      }
+      case "input.motion": {
+        if (
+          process.platform !== "darwin" ||
+          meta.kind !== "remote" ||
+          remote?.webContents !== event.sender
+        )
+          return false;
+        stopLocalMotion();
+        const token = args[0];
+        const current = runtime.session;
+        if (
+          !current ||
+          current.remotePlatform !== "win32" ||
+          !canLockPointer(event.sender, "pointerLock") ||
+          runtime.locked ||
+          typeof token !== "string" ||
+          token.length !== 36 ||
+          !runtime.native?.setMotion?.({ enabled: true })
+        )
+          return false;
+        const timer = setInterval(() => {
+          if (
+            !canLockPointer(event.sender, "pointerLock") ||
+            runtime.session?.id !== current.id ||
+            runtime.locked
+          ) {
+            stopLocalMotion();
+            return;
+          }
+          const delta = runtime.native.takeMotion();
+          if (delta) send(remote, "relative-motion", { ...delta, token });
+        }, 4);
+        localMotion = { sessionId: current.id, timer };
+        return true;
       }
       case "input.local-buttons":
         if (

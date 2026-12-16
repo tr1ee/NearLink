@@ -101,6 +101,8 @@ export type Metrics = {
   captureFps: number;
   captureBackend?: "chromium" | "dxgi" | "service";
   captureFallback?: boolean;
+  serviceCapture?: "dxgi" | "gdi";
+  serviceFrameAgeMs?: number;
   targetFps?: number;
   configuredFps?: number;
   encodeFps: number;

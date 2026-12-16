@@ -365,6 +365,25 @@ test("UI主线程停止调度时，生产预加载直连真实Utility进程仍�
         ),
       )
       .toBe("higher-integrity");
+    const setAllowed = (allowed: boolean) =>
+      app.evaluate((_electron, allowed) => {
+        const service = (globalThis as any).inputTestService;
+        service.configure({
+          sessionId: "fixture",
+          allowed,
+          display: { x: 0, y: 0, width: 1920, height: 1080 },
+        });
+        return service.status().access;
+      }, allowed);
+    expect(await setAllowed(false)).toBeUndefined();
+    await setAllowed(true);
+    await expect
+      .poll(() =>
+        app.evaluate(
+          () => (globalThis as any).inputTestService.status().access?.state,
+        ),
+      )
+      .toBe("higher-integrity");
     await host.evaluate(() => {
       const w = window as any;
       w.directResults = [];

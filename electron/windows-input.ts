@@ -136,6 +136,7 @@ export class WindowsInputService {
       child.once("exit", (code) => {
         clearTimeout(timer);
         this.ready = false;
+        this.access = undefined;
         this.report("exit", { exitCode: code });
         reject(Error(`Windows输入后台进程已退出 (${code}) ${startupError}`));
       });

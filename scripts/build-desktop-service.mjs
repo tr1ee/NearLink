@@ -24,6 +24,8 @@ const result = spawnSync(
     "/MANIFESTUAC:level='asInvoker' uiAccess='false'",
     "user32.lib",
     "gdi32.lib",
+    "dxgi.lib",
+    "d3d11.lib",
     "advapi32.lib",
     "bcrypt.lib",
     "crypt32.lib",

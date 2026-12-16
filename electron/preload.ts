@@ -67,6 +67,13 @@ if (query.get("window") === "host") {
   });
 }
 function invoke(method: string, ...args: any[]) {
+  if (
+    method === "input.motion" &&
+    args[0] &&
+    (query.get("window") !== "remote" ||
+      document.pointerLockElement?.tagName !== "VIDEO")
+  )
+    return Promise.resolve(false);
   if (query.get("window") === "host" && method === "capture.dxgi.open") {
     captureToken = args[1];
   }
@@ -122,6 +129,7 @@ const topics = new Set([
   "metrics",
   "pcm",
   "release",
+  "relative-motion",
   "lock",
   "fullscreen",
   "visibility",

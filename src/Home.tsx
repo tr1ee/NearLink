@@ -8,7 +8,6 @@ import {
   MoreVertical,
   FolderSync,
   PlaySquare,
-  Gamepad2,
   Info,
   MousePointer2,
   Plus,
@@ -101,10 +100,11 @@ export default function Home() {
       setBusy("");
     }
   }
-  async function enter(viewOnly = false, gameStream = false) {
+  async function enter(viewOnly = false) {
     if (!device || self || !device.online) return;
     await action("正在连接", async () => {
       if (!device.trusted) await api.invoke("pair", device.id);
+      const gameStream = !viewOnly && device.platform === "win32";
       const session = await api.invoke(
         "connect",
         device.id,
@@ -371,25 +371,7 @@ export default function Home() {
                     </span>
                   ) : null}
                 </button>
-                <div
-                  className={
-                    "preview-actions" +
-                    (!self && device?.platform === "win32" ? " with-game" : "")
-                  }
-                >
-                  {!self && device?.platform === "win32" && (
-                    <>
-                      <button
-                        disabled={!device.online || !!busy}
-                        title="1080p · 60 fps，优先使用 DXGI 采集和 H.265 硬件编解码"
-                        onClick={() => void enter(false, true)}
-                      >
-                        <Gamepad2 size={21} />
-                        游戏串流
-                      </button>
-                      <span />
-                    </>
-                  )}
+                <div className="preview-actions">
                   <button
                     disabled={
                       self || !device?.trusted || !device?.online || !!busy

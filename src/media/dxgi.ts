@@ -11,6 +11,9 @@ type NativeFrame =
       height: number;
       epoch: number;
       secure: boolean;
+      dxgi?: boolean;
+      notified?: boolean;
+      ageMs?: number;
     };
 
 // The worker only responds to pulls. Keep one outstanding read, including
@@ -36,7 +39,12 @@ export async function dxgiTrack(
   fps: number,
   signal: AbortSignal,
   onFailure: (track: MediaStreamTrack) => void,
-  onDesktop?: (epoch: number, secure: boolean) => void,
+  onDesktop?: (
+    epoch: number,
+    secure: boolean,
+    dxgi?: boolean,
+    ageMs?: number,
+  ) => void,
 ) {
   const Generator = (
     window as Window & {
@@ -109,6 +117,7 @@ export async function dxgiTrack(
   const period = 1000 / fps;
   let due = performance.now();
   let lastFrame = due;
+  let notified = false;
   const active = () => !signal.aborted && track.readyState !== "ended";
   const read = async () => {
     try {
@@ -130,7 +139,10 @@ export async function dxgiTrack(
         const frame = new VideoFrame(bytes, init);
         try {
           await writer.write(frame);
-          if (meta && active()) onDesktop?.(meta.epoch, meta.secure);
+          if (meta && active()) {
+            notified = meta.notified === true;
+            onDesktop?.(meta.epoch, meta.secure, meta.dxgi, meta.ageMs);
+          }
         } finally {
           frame.close();
         }
@@ -138,8 +150,16 @@ export async function dxgiTrack(
       }
       if (onDesktop && performance.now() - lastFrame > 5000)
         throw Error("服务采集未更新");
-      if (active())
-        setTimeout(read, result ? Math.max(0, due - performance.now() - 4) : 2);
+      if (active()) {
+        // A service producer already limits capture to 60 Hz. Let its signal
+        // pace pulls instead of racing another independent 60 Hz timer.
+        if (notified && fps >= 60) void read();
+        else
+          setTimeout(
+            read,
+            result ? Math.max(0, due - performance.now() - 4) : 2,
+          );
+      }
     } catch {
       const failed = active();
       track.stop();

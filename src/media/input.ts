@@ -168,7 +168,6 @@ export class BoundedInputReceiver {
           this.buttonExecuted = Math.max(this.buttonExecuted, next.seq);
         const applied =
           result === true ||
-          result === undefined ||
           result === "applied" ||
           result === "tray-click" ||
           result === "tray-drag-start";

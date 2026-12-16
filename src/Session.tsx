@@ -29,12 +29,20 @@ import { videoPoint } from "./shared/geometry";
 import { measureLatency, type LatencyResult } from "./media/benchmark";
 import { ErrorNote, StatusDot } from "./components";
 import { isModifier, remoteKeyAction } from "./media/keyboard";
+import { RelativeMotion } from "./media/relative-motion";
 import { inputAccessWarning } from "./media/input-access";
 const mouseButtonMask = [1, 4, 2]; // DOM order: left, middle, right.
 export default function Session() {
   const [isFullscreen, setIsFullscreen] = useState(true);
   const [gameMode, setGameMode] = useState(false);
   const [locked, setLocked] = useState(false);
+  const [sensitivity, setSensitivity] = useState(() => {
+    const saved = Number(localStorage.getItem("relativeSensitivity"));
+    return Number.isFinite(saved) && saved >= 5 && saved <= 100 ? saved : 40;
+  });
+  const sensitivityRef = useRef(sensitivity);
+  sensitivityRef.current = sensitivity;
+  const absoluteAfter = useRef(0);
   const [hostVersion, setHostVersion] = useState("");
   const [inputAccess, setInputAccess] = useState<WindowsInputAccess>();
   const gameModeRef = useRef(false);
@@ -69,7 +77,7 @@ export default function Session() {
   const hide = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const session = state?.session;
   useEffect(() => {
-    if (session?.gameStream && !session.viewOnly) setGameMode(true);
+    setGameMode(!!session?.gameStream && !session.viewOnly);
   }, [session?.id, session?.gameStream, session?.viewOnly]);
   const canControl = session?.state === "connected" && !session.viewOnly;
   const inputEnabled = canControl && !panel && !probing;
@@ -232,17 +240,62 @@ export default function Session() {
   useEffect(() => {
     const v = video.current;
     if (!v) return;
+    const motion = new RelativeMotion();
+    let token = "";
+    let native = false;
+    let fallback: ReturnType<typeof setTimeout> | undefined;
+    let bufferX = 0,
+      bufferY = 0;
+    const emit = (dx: number, dy: number) => {
+      if (document.pointerLockElement !== v || !inputAllowed.current) return;
+      const event = motion.take(dx, dy, sensitivityRef.current);
+      if (event) engine.current?.input(event);
+    };
+    const stop = () => {
+      if (token) void api.invoke("input.motion", null).catch(() => {});
+      clearTimeout(fallback);
+      fallback = undefined;
+      native = false;
+      token = "";
+      bufferX = bufferY = 0;
+      motion.reset();
+    };
+    const off = api.on("relative-motion", (event) => {
+      if (!token || event?.token !== token) return;
+      native = true;
+      clearTimeout(fallback);
+      fallback = undefined;
+      bufferX = bufferY = 0;
+      emit(event.dx, event.dy);
+    });
     const change = () => {
       const active = document.pointerLockElement === v;
+      stop();
       clearInput();
       setLocked(active);
       if (active) {
         // Fence outstanding absolute motion on the unordered channel before
         // sending relative deltas so the old cursor cannot recenter the game.
         engine.current?.release();
+        if (api.platform === "darwin") {
+          token = crypto.randomUUID();
+          const pending = token;
+          void api
+            .invoke("input.motion", pending)
+            .catch(() => false)
+            .then((ok) => {
+              if (token === pending && !ok) {
+                const dx = bufferX,
+                  dy = bufferY;
+                stop();
+                emit(dx, dy);
+              }
+            });
+        }
         setVisible(false);
         v.focus({ preventScroll: true });
       } else {
+        absoluteAfter.current = performance.now() + 80;
         reveal();
         if (inputAllowed.current)
           (gameModeRef.current ? video.current : ime.current)?.focus({
@@ -251,17 +304,29 @@ export default function Session() {
       }
     };
     const relativeMove = (e: MouseEvent) => {
-      if (document.pointerLockElement !== v || !inputAllowed.current) return;
-      const delta = (n: number) =>
-        Math.max(-2000, Math.min(2000, Math.round(n)));
-      const dx = delta(e.movementX),
-        dy = delta(e.movementY);
-      if (dx || dy) engine.current?.input({ type: "relative", dx, dy });
+      if (document.pointerLockElement !== v || !inputAllowed.current || native)
+        return;
+      // Wait for the first AppKit motion before choosing a source. If the
+      // OS never delivers one, keep using document events, even without a drag.
+      if (!token) return emit(e.movementX, e.movementY);
+      bufferX += e.movementX;
+      bufferY += e.movementY;
+      if (fallback === undefined)
+        fallback = setTimeout(() => {
+          const dx = bufferX,
+            dy = bufferY;
+          stop();
+          emit(dx, dy);
+        }, 40);
     };
     document.addEventListener("pointerlockchange", change);
-    v.addEventListener("mousemove", relativeMove);
+    document.addEventListener("mousemove", relativeMove, true);
     const move = (event: Event) => {
-      if (document.pointerLockElement === v) return;
+      if (
+        document.pointerLockElement === v ||
+        performance.now() < absoluteAfter.current
+      )
+        return;
       if (
         !(event instanceof PointerEvent) ||
         event.pointerType !== "mouse" ||
@@ -308,7 +373,9 @@ export default function Session() {
     v.addEventListener("wheel", wheel, { passive: false });
     return () => {
       document.removeEventListener("pointerlockchange", change);
-      v.removeEventListener("mousemove", relativeMove);
+      off();
+      stop();
+      document.removeEventListener("mousemove", relativeMove, true);
       v.removeEventListener("pointerrawupdate", move);
       v.removeEventListener("wheel", wheel);
     };
@@ -400,6 +467,21 @@ export default function Session() {
     if (!gameMode || !inputEnabled) return;
     const handle = (e: KeyboardEvent) => {
       if (!inputAllowed.current || !e.code || e.code === "Unidentified") return;
+      if (
+        e.code === "KeyM" &&
+        e.ctrlKey &&
+        e.shiftKey &&
+        !e.metaKey &&
+        !e.altKey
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.type === "keydown" && !e.repeat) {
+          if (document.pointerLockElement) document.exitPointerLock();
+          else lockPointer();
+        }
+        return;
+      }
       if (e.code === "Escape" && document.pointerLockElement) {
         e.preventDefault();
         e.stopPropagation();
@@ -447,6 +529,22 @@ export default function Session() {
       clearInput();
     };
   }, [gameMode, inputEnabled, session?.displayId]);
+  function lockPointer() {
+    if (!engine.current?.relativePointerSupported) {
+      setError(
+        "相对鼠标需 Windows 实际运行 0.1.18 或更新版本，请检查性能诊断中的版本。",
+      );
+      focusInput();
+      return;
+    }
+    const v = video.current;
+    if (!v) return;
+    clearInput();
+    v.focus({ preventScroll: true });
+    void v
+      .requestPointerLock()
+      .catch(() => setError("未能锁定鼠标，请聚焦远控窗口后重试。"));
+  }
   function focusInput() {
     (gameMode ? video.current : ime.current)?.focus({ preventScroll: true });
   }
@@ -596,7 +694,11 @@ export default function Session() {
               e.currentTarget.classList.remove("remote-cursor-only")
             }
             onPointerMove={(e) => {
-              if (document.pointerLockElement === e.currentTarget) return;
+              if (
+                document.pointerLockElement === e.currentTarget ||
+                performance.now() < absoluteAfter.current
+              )
+                return;
               if (e.clientY < 70) reveal();
               const p = point(e);
               e.currentTarget.classList.toggle(
@@ -654,6 +756,8 @@ export default function Session() {
                 // Keep the hidden IME field focused. Otherwise the browser's
                 // default pointer action focuses the video *after* this handler.
                 e.preventDefault();
+                // A real press ends the post-unlock cursor warp guard.
+                absoluteAfter.current = 0;
                 if (finishButton(e.button, lastPoint.current, e.timeStamp))
                   noteMissingButtonUp("next-press");
                 lastPoint.current = p;
@@ -664,7 +768,7 @@ export default function Session() {
                 focusInput();
                 buttonPressEpoch.current++;
                 pressedButtons.current.set(e.button, e.timeStamp);
-                e.currentTarget.classList.add("local-drag");
+                e.currentTarget.classList.add("remote-cursor-only", "local-drag");
                 engine.current?.input({
                   type: "button",
                   button: e.button as 0 | 1 | 2,
@@ -780,26 +884,9 @@ export default function Session() {
             {gameMode && (
               <button
                 aria-label="锁定鼠标"
-                title="以相对位移控制视角，按 Esc 释放鼠标"
+                title="直接移动鼠标转动视角 · Ctrl + Shift + M 锁定，Esc 释放"
                 disabled={!!panel || probing}
-                onClick={() => {
-                  if (!engine.current?.relativePointerSupported) {
-                    setError(
-                      "相对鼠标需 Windows 实际运行 0.1.18 或更新版本，请检查性能诊断中的版本。",
-                    );
-                    focusInput();
-                    return;
-                  }
-                  const v = video.current;
-                  if (!v) return;
-                  clearInput();
-                  v.focus({ preventScroll: true });
-                  void v
-                    .requestPointerLock()
-                    .catch(() =>
-                      setError("未能锁定鼠标，请聚焦远控窗口后重试。"),
-                    );
-                }}
+                onClick={lockPointer}
               >
                 <MousePointer2 size={16} />
                 锁定鼠标
@@ -841,7 +928,7 @@ export default function Session() {
         </button>
       </nav>
       {locked && (
-        <div className="pointer-lock-hint">相对鼠标 · 按 Esc 释放</div>
+        <div className="pointer-lock-hint">移动鼠标转动视角 · Esc 释放</div>
       )}
       {session?.state !== "connected" ? (
         <div className="connection-overlay">
@@ -877,9 +964,30 @@ export default function Session() {
             <>
               {session.gameStream && (
                 <p className="fine-print">
-                  游戏串流优先使用 H.265 硬件编解码。标准 1080p 屏幕可用
-                  DXGI，实际采集和编码见性能诊断。切换桌面模式请从首页点击预览画面。
+                  优先使用 DXGI 与 H.265。游戏中按 Ctrl + Shift + M
+                  锁定鼠标，直接移动即可转动视角。按 Esc
+                  释放。文字输入时可关闭游戏键盘。
                 </p>
+              )}
+              {session.remotePlatform === "win32" && canControl && (
+                <label className="setting-field">
+                  锁定鼠标灵敏度 · {sensitivity}%
+                  <input
+                    type="range"
+                    min={5}
+                    max={100}
+                    step={5}
+                    value={sensitivity}
+                    aria-label="锁定鼠标灵敏度"
+                    onChange={(event) => {
+                      setSensitivity(Number(event.target.value));
+                      localStorage.setItem(
+                        "relativeSensitivity",
+                        event.target.value,
+                      );
+                    }}
+                  />
+                </label>
               )}
               <div className="quality-presets">
                 {session.gameStream && (
@@ -1034,7 +1142,11 @@ export default function Session() {
                     metrics?.captureFallback
                       ? "Chromium（DXGI 回退）"
                       : metrics?.captureBackend === "service"
-                        ? "Windows 服务"
+                        ? metrics.serviceCapture === "dxgi"
+                          ? "服务 · DXGI"
+                          : metrics.serviceCapture === "gdi"
+                            ? "服务 · BitBlt"
+                            : "Windows 服务"
                         : metrics?.captureBackend === "dxgi"
                           ? "DXGI"
                           : metrics?.captureBackend === "chromium"
@@ -1042,6 +1154,12 @@ export default function Session() {
                             : "—"
                   }
                 />
+                {metrics?.serviceFrameAgeMs !== undefined && (
+                  <Metric
+                    label="服务帧读取延迟（估计）"
+                    value={`${metrics.serviceFrameAgeMs.toFixed(0)} ms`}
+                  />
+                )}
                 <Metric
                   label="目标 / 采集配置 fps"
                   value={
@@ -1124,11 +1242,11 @@ export default function Session() {
                     {metrics.inputButtons.keyEvents !== undefined && (
                       <>
                         <Metric
-                          label="按键已执行 / 尝试"
+                          label="按键提交 / 尝试"
                           value={`${metrics.inputButtons.appliedKeys} / ${metrics.inputButtons.keyEvents}`}
                         />
                         <Metric
-                          label="相对移动已执行 / 尝试"
+                          label="相对移动提交 / 尝试"
                           value={`${metrics.inputButtons.appliedRelativeMoves} / ${metrics.inputButtons.relativeMoves}`}
                         />
                       </>
@@ -1229,7 +1347,7 @@ export default function Session() {
               </p>
               <p className="fine-print">
                 {session?.gameStream &&
-                  "已执行表示 Windows 接受了输入，不代表游戏已响应。若视角不动，请先启用锁定鼠标。"}
+                  "提交表示 Windows 接受了输入，不代表游戏已响应。若视角不动，请先启用锁定鼠标。"}
                 输入执行往返等待被控端原生调用完成；采集到呈现由浏览器时钟估计，未包含输入传输，也不能代替实测操作响应。超过
                 5
                 秒的跨机时钟估计不显示。静态桌面会减少发送帧，帧率验收应使用动态画面。

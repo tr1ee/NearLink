@@ -1,7 +1,7 @@
 #pragma once
 #include "windows-service-wire.h"
 struct ServiceFrameReader {
-  inputsecurity::Handle mapping;
+  inputsecurity::Handle mapping,ready;
   desktopservice::FrameHeader* view=nullptr;
   LONG previous=0;
   ~ServiceFrameReader(){if(view)UnmapViewOfFile(view);}
@@ -12,15 +12,21 @@ struct ServiceFrameReader {
     mapping.reset(OpenFileMappingW(FILE_MAP_READ,FALSE,name.c_str()));
     if(!mapping)return false;
     view=static_cast<desktopservice::FrameHeader*>(MapViewOfFile(mapping.value,FILE_MAP_READ,0,0,desktopservice::mappingBytes));
+    if(view)ready.reset(OpenEventW(SYNCHRONIZE,FALSE,(name+L"-ready").c_str()));
     return view!=nullptr;
   }
   napi_value read(napi_env env) {
     if(!view)return Undefined(env);
+    // Only the dedicated capture worker may wait. Always inspect the newest
+    // generation first, and never enqueue missed frames or block the UI.
+    if (ready && (view->generation==previous || (view->generation&1))) {
+      WaitForSingleObject(ready.value,20);
+    }
     for(int retry=0;retry<3;++retry) {
       const LONG generation=view->generation;
       if((generation&1)||!generation||generation==previous)return Undefined(env);
       MemoryBarrier();desktopservice::FrameHeader header;memcpy(&header,view,sizeof(header));
-      if(!desktopservice::frameValid(header)||GetTickCount64()-header.timestamp>1500)return Undefined(env);
+      if(!desktopservice::frameValid(header)||GetTickCount64()-header.timestamp>150)return Undefined(env);
       napi_value bytes;void* data=nullptr;
       if(napi_create_arraybuffer(env,header.bytes,&data,&bytes)!=napi_ok)return Undefined(env);
       memcpy(data,reinterpret_cast<const BYTE*>(view)+sizeof(header),header.bytes);MemoryBarrier();
@@ -28,6 +34,9 @@ struct ServiceFrameReader {
       previous=generation;napi_value result;napi_create_object(env,&result);
       napi_set_named_property(env,result,"frame",bytes);SetNum(env,result,"width",header.width);
       SetNum(env,result,"height",header.height);SetNum(env,result,"epoch",header.desktopEpoch);
+      napi_set_named_property(env,result,"dxgi",JSBool(env,header.dxgi!=0));
+      napi_set_named_property(env,result,"notified",JSBool(env,bool(ready)));
+      SetNum(env,result,"ageMs",double(GetTickCount64()-header.timestamp));
       napi_set_named_property(env,result,"secure",JSBool(env,header.secure!=0));return result;
     }
     return Undefined(env);

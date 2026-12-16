@@ -518,7 +518,14 @@ test("隐藏窗口真实WebRTC：输入反馈、原生分辨率、独立音画�
       w.nearlink.invoke = (method: string, ...args: any[]) => {
         w.uiInvokes.push(method);
         if (method === "device.info")
-          return Promise.resolve({version: "0.1.20", inputWorker: {access: w.inputAccess}});
+          return Promise.resolve({
+            version: "0.1.20",
+            inputWorker: { access: w.inputAccess },
+          });
+        if (method === "input.motion") {
+          w.motionToken = args[0];
+          return Promise.resolve(true);
+        }
         if (method === "input.local-buttons")
           return Promise.resolve(w.localButtons ?? null);
         if (method === "clipboard.flush" && w.holdPaste)
@@ -581,11 +588,23 @@ test("隐藏窗口真实WebRTC：输入反馈、原生分辨率、独立音画�
       .toBe(1);
     expect(errors).toEqual([]);
     await controller.evaluate(() => {
-      (window as any).inputAccess = {state: "higher-integrity", backend: "direct", workerIntegrity: 8192, foregroundIntegrity: 12288};
+      (window as any).inputAccess = {
+        state: "higher-integrity",
+        backend: "direct",
+        workerIntegrity: 8192,
+        foregroundIntegrity: 12288,
+      };
     });
-    await expect(controller.getByRole("status")).toContainText("前台程序的权限高于 NearLink");
+    await expect(controller.getByRole("status")).toContainText(
+      "前台程序的权限高于 NearLink",
+    );
     await controller.evaluate(() => {
-      (window as any).inputAccess = {state: "available", backend: "service", workerIntegrity: 8192, foregroundIntegrity: 12288};
+      (window as any).inputAccess = {
+        state: "available",
+        backend: "service",
+        workerIntegrity: 8192,
+        foregroundIntegrity: 12288,
+      };
     });
     await expect(controller.getByRole("status")).toHaveCount(0);
     await expect(
@@ -836,13 +855,31 @@ test("隐藏窗口真实WebRTC：输入反馈、原生分辨率、独立音画�
         value: v,
       });
       document.dispatchEvent(new Event("pointerlockchange"));
-      v.dispatchEvent(
+      const w = window as any;
+      // Browser motion for the same physical sample must not be sent twice.
+      for (const listener of w.listeners.get("relative-motion"))
+        listener({ token: w.motionToken, dx: 21, dy: -17 });
+      document.dispatchEvent(
         new MouseEvent("mousemove", {
+          buttons: 0,
           movementX: 21,
           movementY: -17,
           bubbles: true,
         }),
       );
+    });
+    // No button or drag is required to turn the camera.
+    await expect
+      .poll(() =>
+        host.evaluate(() =>
+          (window as any).applied
+            .filter((e: any) => e.type === "relative" || e.relative)
+            .map((e: any) => [e.dx, e.dy]),
+        ),
+      )
+      .toEqual([[8, -6]]);
+    await controller.evaluate(() => {
+      const v = document.querySelector("video")!;
       for (const type of ["mousedown", "mouseup"])
         v.dispatchEvent(new MouseEvent(type, { button: 2, bubbles: true }));
     });
@@ -857,9 +894,41 @@ test("隐藏窗口真实WebRTC：输入反馈、原生分辨率、独立音画�
         ),
       )
       .toEqual([
-        [21, -17],
+        [8, -6],
         [2, true],
         [2, false],
+      ]);
+    await controller.evaluate(() => {
+      Reflect.deleteProperty(document, "pointerLockElement");
+      document.dispatchEvent(new Event("pointerlockchange"));
+    });
+    await controller.evaluate(() => {
+      const v = document.querySelector("video")!;
+      Object.defineProperty(document, "pointerLockElement", {
+        configurable: true,
+        value: v,
+      });
+      document.dispatchEvent(new Event("pointerlockchange"));
+      document.dispatchEvent(
+        new MouseEvent("mousemove", {
+          buttons: 0,
+          movementX: -10,
+          movementY: 5,
+          bubbles: true,
+        }),
+      );
+    });
+    await expect
+      .poll(() =>
+        host.evaluate(() =>
+          (window as any).applied
+            .filter((e: any) => e.type === "relative")
+            .map((e: any) => [e.dx, e.dy]),
+        ),
+      )
+      .toEqual([
+        [8, -6],
+        [-4, 2],
       ]);
     await controller.evaluate(() => {
       Reflect.deleteProperty(document, "pointerLockElement");

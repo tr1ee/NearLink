@@ -397,14 +397,6 @@ button.primary:hover {
   align-items: center;
   background: #fff;
 }
-.preview-actions.with-game {
-  grid-template-columns: 1fr 1px 1fr 1px 1fr 1px 1fr;
-}
-.preview-actions.with-game button {
-  padding: 0 5px;
-  gap: 6px;
-  white-space: nowrap;
-}
 .preview-actions > span {
   height: 24px;
   background: #e1e3e7;

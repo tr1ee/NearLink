@@ -128,6 +128,12 @@ function helperStatus(active: boolean, status: string) {
 }
 
 async function configureScope(scope: InputScope | null) {
+  // The parent discards access on suspension. Always resample on resume,
+  // even if both the session ID and the foreground privilege are unchanged.
+  if (!scope?.allowed || scope.sessionId !== latestScope?.sessionId) {
+    lastInputAccess = "";
+    inputAccessAt = 0;
+  }
   if (installedService) return configureService(scope);
   latestScope = scope;
   if (pendingApproval) {

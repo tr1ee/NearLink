@@ -33,7 +33,7 @@ struct alignas(8) FrameHeader {
   volatile LONG generation=0;
   uint32_t signature=magic,width=0,height=0,bytes=0,desktopEpoch=0;
   uint64_t timestamp=0;
-  uint32_t secure=0,reserved[7]{};
+  uint32_t secure=0,dxgi=0,reserved[6]{};
 };
 static_assert(sizeof(FrameHeader)==64);
 inline bool valid(const Request& r,uint64_t previous) {
@@ -43,7 +43,7 @@ inline bool valid(const Request& r,uint64_t previous) {
     memchr(r.proof,0,sizeof(r.proof))&&inputsecurity::authorityValid(r.authority);
 }
 inline bool frameValid(const FrameHeader& h) {
-  return h.signature==magic&&h.width>0&&h.height>0&&h.width<=8192&&h.height<=8192&&
+  return h.signature==magic&&h.secure<=1&&h.dxgi<=1&&!(h.secure&&h.dxgi)&&h.width>0&&h.height>0&&h.width<=8192&&h.height<=8192&&
     uint64_t(h.width)*h.height<=maxPixels&&h.bytes==uint64_t(h.width)*h.height*4&&h.desktopEpoch>0;
 }
 inline std::vector<BYTE> unhex(const std::string& s,size_t max) {

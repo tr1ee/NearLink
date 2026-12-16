@@ -112,7 +112,11 @@ public static class NearLinkServiceSetup {
 [NearLinkServiceSetup]::Install($image)
 & sc.exe description NearLinkDesktopService 'NearLink authenticated remote desktop broker and active-session desktop workers.' | Out-Null
 & sc.exe failure NearLinkDesktopService reset= 86400 actions= restart/5000/restart/10000/none/0 | Out-Null
-& sc.exe sdset NearLinkDesktopService 'D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;CCLCSWLOCRRC;;;BU)' | Out-Null
+# Only the locally approved Windows account can resume this service (SERVICE_START).
+# Do not delegate stop, reconfiguration, or changes to service permissions.
+$serviceAcl='D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;CCLCSWLOCRRC;;;BU)(A;;0x00000010;;;'+$sid.Value+')'
+& sc.exe sdset NearLinkDesktopService $serviceAcl | Out-Null
+if($LASTEXITCODE -ne 0){throw 'Could not set the service start permission for the approved account.'}
 Start-Service -Name NearLinkDesktopService
 (Get-Service -Name NearLinkDesktopService).WaitForStatus('Running',[TimeSpan]::FromSeconds(15))
 Write-Output 'NearLink desktop service installed and running. No private identity keys were copied to the service.'

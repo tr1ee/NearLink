@@ -88,7 +88,7 @@ bool read(HANDLE pipe,Request& request,uint64_t sequence,DWORD timeout=100) {
 }
 bool write(HANDLE pipe,Response& response) {DWORD count=0;return inputwire::io(pipe,true,&response,sizeof(response),count,500)&&count==sizeof(response);}
 struct Agent {
-  inputsecurity::Handle pipe,process,job,mapping;
+  inputsecurity::Handle pipe,process,job,mapping,frameReady;
   std::wstring mappingName;
   uint64_t sequence=0;
   std::string authority;
@@ -111,6 +111,16 @@ struct Agent {
     mapping.reset(CreateFileMappingW(INVALID_HANDLE_VALUE,&security,PAGE_READWRITE,0,DWORD(mappingBytes),mappingName.c_str()));
     const DWORD mappingError=GetLastError();LocalFree(descriptor);
     if(!mapping||mappingError==ERROR_ALREADY_EXISTS)return false;
+    // One auto-reset wakeup for the newest complete frame. The viewer may
+    // only wait on it. Falling back to generation polling is always safe.
+    const auto signalAcl=L"D:P(A;;GA;;;SY)(A;;0x00100000;;;"+userSid+L")";
+    descriptor=nullptr;
+    if(ConvertStringSecurityDescriptorToSecurityDescriptorW(signalAcl.c_str(),SDDL_REVISION_1,&descriptor,nullptr)) {
+      security.lpSecurityDescriptor=descriptor;
+      frameReady.reset(CreateEventW(&security,FALSE,FALSE,(mappingName+L"-ready").c_str()));
+      if(GetLastError()==ERROR_ALREADY_EXISTS)frameReady.reset();
+      LocalFree(descriptor);
+    }
     HANDLE raw=nullptr,primary=nullptr;
     if(!OpenProcessToken(GetCurrentProcess(),TOKEN_DUPLICATE|TOKEN_QUERY,&raw))return false;
     inputsecurity::Handle token(raw);

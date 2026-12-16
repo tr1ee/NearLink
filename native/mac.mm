@@ -64,7 +64,59 @@ static napi_value StartAudio(napi_env env,napi_callback_info info){stopAudio();s
  status=AudioDeviceCreateIOProcID(aggregateID,AudioCallback,nullptr,&audioProc);if(status==noErr)status=AudioDeviceStart(aggregateID,audioProc);if(status!=noErr){stopAudio();napi_throw_error(env,nullptr,"系统声音录制未启动，请在系统设置允许 NearLink 录制声音");return nullptr;}
  napi_value format;napi_create_object(env,&format);SetNum(env,format,"sampleRate",audioFormat.mSampleRate);SetNum(env,format,"channels",MIN((UInt32)2,audioFormat.mChannelsPerFrame));return format;}
 }
-static void Cleanup(void*){stopAudio();release();}
+// Only observe motion dispatched to our own focused remote window while the
+// renderer owns pointer lock. No global event tap, keyboard monitor or clicks.
+static id motionMonitor = nil;
+static __weak NSWindow* motionWindow = nil;
+static BOOL savedMouseMoved = NO;
+static double pendingX = 0, pendingY = 0;
+static void stopMotion() {
+  if (motionMonitor) {
+    [NSEvent removeMonitor:motionMonitor];
+    motionMonitor = nil;
+    motionWindow.acceptsMouseMovedEvents = savedMouseMoved;
+    motionWindow = nil;
+  }
+  pendingX = pendingY = 0;
+}
+static napi_value SetMotion(napi_env env, napi_callback_info info) {
+  size_t count = 1; napi_value args[1];
+  napi_get_cb_info(env, info, &count, args, nullptr, nullptr);
+  if (![NSThread isMainThread]) return JSBool(env, false);
+  stopMotion();
+  if (!count || !Bool(env, args[0], "enabled") || !NSApp.isActive || !NSApp.keyWindow)
+    return JSBool(env, false);
+  motionWindow = NSApp.keyWindow;
+  savedMouseMoved = motionWindow.acceptsMouseMovedEvents;
+  motionWindow.acceptsMouseMovedEvents = YES;
+  const auto mask = NSEventMaskMouseMoved | NSEventMaskLeftMouseDragged |
+                    NSEventMaskRightMouseDragged | NSEventMaskOtherMouseDragged;
+  motionMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:mask handler:^NSEvent*(NSEvent* event) {
+    // Locked, cursor-disassociated mouse events can be windowless. The
+    // monitor is local to this app and the original window must still be key.
+    if (motionWindow && NSApp.isActive && NSApp.keyWindow == motionWindow &&
+        (!event.window || event.window == motionWindow)) {
+      pendingX += event.deltaX;
+      pendingY += event.deltaY;
+    }
+    return event;
+  }];
+  if (!motionMonitor) {
+    motionWindow.acceptsMouseMovedEvents = savedMouseMoved;
+    motionWindow = nil;
+  }
+  return JSBool(env, motionMonitor != nil);
+}
+static napi_value TakeMotion(napi_env env, napi_callback_info) {
+  if (!motionMonitor || (!pendingX && !pendingY)) return Undefined(env);
+  napi_value result;
+  napi_create_object(env, &result);
+  SetNum(env, result, "dx", pendingX);
+  SetNum(env, result, "dy", pendingY);
+  pendingX = pendingY = 0;
+  return result;
+}
+static void Cleanup(void*){stopMotion();stopAudio();release();}
 static napi_value LocalButtons(napi_env env, napi_callback_info) {
   const auto state = kCGEventSourceStateCombinedSessionState;
   unsigned mask = 0;
@@ -101,5 +153,5 @@ static napi_value SetRemoteDock(napi_env env,napi_callback_info info) {
     return JSBool(env,false);
   }
 }
-static napi_value Init(napi_env env,napi_value exports){napi_property_descriptor props[]={{"setRemoteDock",0,SetRemoteDock,0,0,0,napi_default,0},{"input",0,Input,0,0,0,napi_default,0},{"startAudio",0,StartAudio,0,0,0,napi_default,0},{"stopAudio",0,StopAudio,0,0,0,napi_default,0},{"localButtons",0,LocalButtons,0,0,0,napi_default,0}};napi_define_properties(env,exports,sizeof(props)/sizeof(props[0]),props);napi_add_env_cleanup_hook(env,Cleanup,nullptr);return exports;}
+static napi_value Init(napi_env env,napi_value exports){napi_property_descriptor props[]={{"setMotion",0,SetMotion,0,0,0,napi_default,0},{"takeMotion",0,TakeMotion,0,0,0,napi_default,0},{"setRemoteDock",0,SetRemoteDock,0,0,0,napi_default,0},{"input",0,Input,0,0,0,napi_default,0},{"startAudio",0,StartAudio,0,0,0,napi_default,0},{"stopAudio",0,StopAudio,0,0,0,napi_default,0},{"localButtons",0,LocalButtons,0,0,0,napi_default,0}};napi_define_properties(env,exports,sizeof(props)/sizeof(props[0]),props);napi_add_env_cleanup_hook(env,Cleanup,nullptr);return exports;}
 NAPI_MODULE(NODE_GYP_MODULE_NAME,Init)

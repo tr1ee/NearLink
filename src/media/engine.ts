@@ -61,7 +61,13 @@ export class ChromiumMediaEngine implements MediaEngine {
   private stream: MediaStream | null = null;
   private captureModes = new WeakMap<
     MediaStreamTrack,
-    { backend: "chromium" | "dxgi" | "service"; fps: number; fallback: boolean }
+    {
+      backend: "chromium" | "dxgi" | "service";
+      fps: number;
+      fallback: boolean;
+      serviceCapture?: Metrics["serviceCapture"];
+      serviceFrameAgeMs?: number;
+    }
   >();
   private dxgiFailed = false;
   private desktopEpoch = 0;
@@ -692,7 +698,19 @@ export class ChromiumMediaEngine implements MediaEngine {
           fps,
           abort.signal,
           (track) => this.recoverDxgi(track),
-          (epoch) => this.announceDesktop(epoch),
+          (epoch, secure, dxgi, ageMs) => {
+            this.announceDesktop(epoch);
+            const mode = this.captureModes.get(nativeTrack);
+            if (mode) {
+              mode.serviceCapture =
+                dxgi === undefined
+                  ? undefined
+                  : dxgi && !secure
+                    ? "dxgi"
+                    : "gdi";
+              mode.serviceFrameAgeMs = ageMs;
+            }
+          },
         ));
       nativeTrack.contentHint = "motion";
       this.captureModes.set(nativeTrack, {
@@ -1036,6 +1054,8 @@ export class ChromiumMediaEngine implements MediaEngine {
       const captureMode = captureTrack && this.captureModes.get(captureTrack);
       m.captureBackend = captureMode?.backend;
       m.captureFallback = captureMode?.fallback;
+      m.serviceCapture = captureMode?.serviceCapture;
+      m.serviceFrameAgeMs = captureMode?.serviceFrameAgeMs;
       m.configuredFps =
         captureMode && captureMode.backend !== "chromium"
           ? captureMode.fps
@@ -1218,6 +1238,8 @@ export class ChromiumMediaEngine implements MediaEngine {
           m.captureFps = this.remoteMetrics.captureFps;
           m.captureBackend = this.remoteMetrics.captureBackend;
           m.captureFallback = this.remoteMetrics.captureFallback;
+          m.serviceCapture = this.remoteMetrics.serviceCapture;
+          m.serviceFrameAgeMs = this.remoteMetrics.serviceFrameAgeMs;
           m.encodeFps = this.remoteMetrics.encodeFps;
           m.encodeMs = this.remoteMetrics.encodeMs;
           m.encoder = this.remoteMetrics.encoder;
