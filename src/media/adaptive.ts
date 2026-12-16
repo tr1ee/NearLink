@@ -129,23 +129,27 @@ export class AdaptiveQuality {
 }
 
 // Chromium starts conservatively even on a direct LAN connection. Advertise a
-// bounded initial estimate only on H.264 video. Leave RTX, audio, congestion
+// bounded initial estimate for H.264 and game HEVC. Leave RTX, audio, congestion
 // control and the browser's original local description untouched.
-export function withVideoStartRate(sdp: string, bps: number) {
+export function withVideoStartRate(sdp: string, bps: number, game = false) {
   if (!Number.isFinite(bps) || bps < 1000) return sdp;
-  const kbps = Math.min(8000, Math.floor(bps / 1000));
+  const kbps = Math.min(game ? 12000 : 8000, Math.floor(bps / 1000));
   return sdp
     .split(/(?=^m=)/m)
     .map((section) => {
       if (!section.startsWith("m=video ")) return section;
-      const h264 = new Set(
+      const video = new Set(
         Array.from(
-          section.matchAll(/^a=rtpmap:(\d+) H264\/90000\r?$/gim),
+          section.matchAll(
+            game
+              ? /^a=rtpmap:(\d+) H26[45]\/90000\r?$/gim
+              : /^a=rtpmap:(\d+) H264\/90000\r?$/gim,
+          ),
           (m) => m[1],
         ),
       );
       return section.replace(/^a=fmtp:(\d+) [^\r\n]+/gm, (line, id) =>
-        h264.has(id) && !/x-google-start-bitrate=/i.test(line)
+        video.has(id) && !/x-google-start-bitrate=/i.test(line)
           ? line + ";x-google-start-bitrate=" + kbps
           : line,
       );

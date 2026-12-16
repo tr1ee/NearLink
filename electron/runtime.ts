@@ -387,6 +387,7 @@ export class Runtime extends EventEmitter {
           quality: qualitySchema,
           localRefreshRate: z.number().min(1).max(1000),
           resumeId: z.string().optional(),
+          gameStream: z.boolean().optional(),
         })
         .parse(args);
       if (this.session && this.session.peerId === id) await this.end(false);
@@ -400,6 +401,8 @@ export class Runtime extends EventEmitter {
         peerId: id,
         role: "host",
         viewOnly: a.viewOnly,
+        gameStream:
+          process.platform === "win32" && !a.viewOnly && a.gameStream === true,
         displayId: displays[0].id,
         displays,
         quality: a.quality,
@@ -442,13 +445,21 @@ export class Runtime extends EventEmitter {
     }
     throw new Error("不支持此操作");
   }
-  async connectSession(id: string, viewOnly = false) {
+  async connectSession(id: string, viewOnly = false, gameStream = false) {
+    if (
+      gameStream &&
+      (viewOnly || this.network.devices.get(id)?.platform !== "win32")
+    )
+      throw Error("游戏串流需要可控制的 Windows 设备");
     if (
       this.session?.peerId === id &&
       this.session.role === "controller" &&
       this.session.state !== "disconnected"
     ) {
-      if (this.session.viewOnly === viewOnly) {
+      if (
+        this.session.viewOnly === viewOnly &&
+        !!this.session.gameStream === gameStream
+      ) {
         this.emit("show-remote");
         return this.session;
       }
@@ -458,10 +469,13 @@ export class Runtime extends EventEmitter {
     }
     if (this.session) throw new Error("请先断开当前远控会话");
     await this.network.ensure(id);
-    const q = DEFAULT_QUALITY;
+    const q = gameStream
+      ? ({ height: 1080, fps: 60, auto: false } as const)
+      : DEFAULT_QUALITY;
     const localRefreshRate = screen.getPrimaryDisplay().displayFrequency || 60;
     const host: SessionInfo = await this.network.rpc(id, "session.start", {
       viewOnly,
+      gameStream,
       quality: q,
       localRefreshRate,
     });
@@ -704,6 +718,7 @@ export class Runtime extends EventEmitter {
         if (this.session !== old || this.stopping) return;
         const next = await this.network.rpc(old.peerId, "session.start", {
           viewOnly: old.viewOnly,
+          gameStream: old.gameStream,
           quality: old.quality,
           localRefreshRate: old.localRefreshRate,
           resumeId: old.id,

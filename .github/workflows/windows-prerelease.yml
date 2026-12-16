@@ -1,7 +1,7 @@
 name: Windows prerelease validation
 on:
   push:
-    branches: [codex/windows-desktop-service, codex/interactive-stream-017, codex/game-input-018]
+    branches: [codex/windows-desktop-service, codex/interactive-stream-017, codex/game-input-018, codex/game-stream-019]
   workflow_dispatch:
 permissions:
   contents: read

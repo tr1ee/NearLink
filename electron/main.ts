@@ -771,7 +771,11 @@ async function initialize() {
         return runtime.network.connect(String(args[0]), true);
       case "connect":
         if (meta.kind !== "home") throw new Error("无效入口");
-        return runtime.connectSession(String(args[0]), !!args[1]);
+        return runtime.connectSession(
+          String(args[0]),
+          !!args[1],
+          args[2] === true,
+        );
       case "preview":
         if (
           meta.kind === "home" &&
@@ -837,7 +841,8 @@ async function initialize() {
           ...(await runtime.source()),
           captureBackend: runtime.installedService
             ? "service"
-            : useDxgi
+            : useDxgi ||
+                (process.platform === "win32" && runtime.session?.gameStream)
               ? "dxgi"
               : "chromium",
         };
@@ -850,7 +855,8 @@ async function initialize() {
       case "capture.dxgi.open": {
         const current = runtime.session;
         if (
-          (!useDxgi && !runtime.installedService) ||
+          process.platform !== "win32" ||
+          (!useDxgi && !runtime.installedService && !current?.gameStream) ||
           meta.kind !== "host" ||
           current?.role !== "host" ||
           current.id !== args[0] ||

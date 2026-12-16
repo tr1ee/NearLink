@@ -148,10 +148,13 @@ test("隐藏窗口真实WebRTC：输入反馈、原生分辨率、独立音画�
             async invoke(method: string, ...args: any[]) {
               if (method === "media.signal") return w.forwardSignal(args[0]);
               if (method === "state") return { session: w.info };
+              if (method === "capture.dxgi.open")
+                throw Error("fixture duplication unavailable");
               if (method === "source")
                 return {
                   session: w.info,
                   sourceId: "canvas",
+                  captureBackend: w.info.gameStream ? "dxgi" : "chromium",
                   platform: "test",
                 };
               if (method === "media.error") {
@@ -450,6 +453,54 @@ test("隐藏窗口真实WebRTC：输入反馈、原生分辨率、独立音画�
       ),
     ]);
     expect(syncGroups.length).toBe(2);
+    // Negotiate a separate game call over the same test transport. Model a
+    // failed duplication request so the Chromium fallback also needs to work.
+    for (const page of [host, controller]) {
+      await page.evaluate(async () => {
+        const w = window as any;
+        w.engine.dispose();
+        w.info.id = "game-fixture";
+        w.info.remotePlatform =
+          w.info.role === "controller" ? "win32" : "darwin";
+        w.info.gameStream = true;
+        w.info.quality = { height: 1080, fps: 60, auto: false };
+        w.engine = new w.TestMedia.ChromiumMediaEngine(
+          w.info.role === "controller"
+            ? document.querySelector("video")
+            : undefined,
+        );
+        await w.engine.start(w.info);
+      });
+    }
+    await expect
+      .poll(
+        () =>
+          controller.evaluate(() => {
+            const m = (window as any).engine.stats();
+            return (
+              m?.decodeFps > 0 &&
+              m?.width === 1920 &&
+              m?.captureFallback &&
+              m.videoCodec
+            );
+          }),
+        { timeout: 20000 },
+      )
+      .toMatch(/^(H264|H265)$/);
+    console.log(
+      "game stream fallback",
+      await controller.evaluate(
+        () => (window as any).engine.stats().videoCodec,
+      ),
+    );
+    for (const page of [controller, host])
+      await page.evaluate(() => {
+        const w = window as any;
+        w.engine.dispose();
+        w.info.id = "ui-fixture";
+        w.info.gameStream = false;
+        w.info.quality = { height: 2160, fps: 60, auto: true };
+      });
     await host.evaluate(() => {
       const w = window as any;
       w.engine.dispose();

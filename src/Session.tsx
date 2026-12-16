@@ -61,6 +61,9 @@ export default function Session() {
   const abort = useRef<AbortController | null>(null);
   const hide = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const session = state?.session;
+  useEffect(() => {
+    if (session?.gameStream && !session.viewOnly) setGameMode(true);
+  }, [session?.id, session?.gameStream, session?.viewOnly]);
   const canControl = session?.state === "connected" && !session.viewOnly;
   const inputEnabled = canControl && !panel && !probing;
   const inputAllowed = useRef(false);
@@ -217,6 +220,9 @@ export default function Session() {
       clearInput();
       setLocked(active);
       if (active) {
+        // Fence outstanding absolute motion on the unordered channel before
+        // sending relative deltas so the old cursor cannot recenter the game.
+        engine.current?.release();
         setVisible(false);
         v.focus({ preventScroll: true });
       } else {
@@ -707,6 +713,7 @@ export default function Session() {
           <StatusDot online={session?.state === "connected"} />
           {peer?.name ?? "正在连接"}
           {session?.viewOnly && <small>仅观看</small>}
+          {session?.gameStream && <small>游戏串流</small>}
         </span>
         <i />
         <label className="display-select">
@@ -850,7 +857,22 @@ export default function Session() {
           </header>
           {panel === "quality" && session ? (
             <>
+              {session.gameStream && (
+                <p className="fine-print">
+                  游戏串流优先使用 H.265 硬件编解码。标准 1080p 屏幕可用
+                  DXGI，实际采集和编码见性能诊断。切换桌面模式请从首页点击预览画面。
+                </p>
+              )}
               <div className="quality-presets">
+                {session.gameStream && (
+                  <button
+                    onClick={() =>
+                      void applyQuality({ height: 1080, fps: 60, auto: false })
+                    }
+                  >
+                    游戏 1080p
+                  </button>
+                )}
                 <button
                   onClick={() =>
                     void applyQuality({
@@ -979,6 +1001,10 @@ export default function Session() {
                       ? `${metrics.captureFps.toFixed(1)} / ${metrics.encodeFps.toFixed(1)} / ${metrics.decodeFps.toFixed(1)}`
                       : "—"
                   }
+                />
+                <Metric
+                  label="串流模式"
+                  value={session?.gameStream ? "游戏串流" : "桌面"}
                 />
                 <Metric
                   label="被控端运行版本"
@@ -1184,6 +1210,8 @@ export default function Session() {
                 视频采用收到即解码的低延迟播放策略，网络抖动时可能增加丢帧。请以实际缓冲和采集到呈现耗时判断效果。
               </p>
               <p className="fine-print">
+                {session?.gameStream &&
+                  "已执行表示 Windows 接受了输入，不代表游戏已响应。若视角不动，请先启用锁定鼠标。"}
                 输入执行往返等待被控端原生调用完成；采集到呈现由浏览器时钟估计，未包含输入传输，也不能代替实测操作响应。超过
                 5
                 秒的跨机时钟估计不显示。静态桌面会减少发送帧，帧率验收应使用动态画面。

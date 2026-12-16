@@ -19,6 +19,13 @@ test("独立采集进程通过隔离 preload 传输 1080p 服务帧，取消时�
   await writeFile(
     path.join(root, "native.cjs"),
     `
+ exports.open=()=>true;
+ exports.read=()=>{
+   if(!count++)return undefined;
+   const frame=new Uint32Array(1920*1080);
+   frame.fill(0xff808080);
+   return frame.buffer;
+ };
  exports.openService=()=>true;
  let count=0;
  exports.readService=()=>{
@@ -37,12 +44,12 @@ test("独立采集进程通过隔离 preload 传输 1080p 服务帧，取消时�
  app.whenReady().then(()=>{
    win=new BrowserWindow({show:false,webPreferences:{backgroundThrottling:false,preload:${JSON.stringify(path.resolve("dist-electron/preload.cjs"))},sandbox:true,contextIsolation:true}});
    ipcMain.handle("nearlink:invoke",async(event,method,session,token)=>{
-     if(method!=="capture.dxgi.open"||session!=="fixture")throw Error("invalid call");
+     if(method!=="capture.dxgi.open"||!["fixture","direct"].includes(session))throw Error("invalid call");
      const child=utilityProcess.fork(${JSON.stringify(path.resolve("dist-electron/capture-worker.cjs"))});
      const {port1,port2}=new MessageChannelMain();
      global.exited=false;
      child.once("exit",()=>{global.exited=true});
-     child.once("spawn",()=>child.postMessage({mapping:"test",nativePath:__dirname+"/native.cjs"},[port1]));
+     child.once("spawn",()=>child.postMessage({mapping:session==="fixture"?"test":undefined,nativePath:__dirname+"/native.cjs"},[port1]));
      await new Promise(resolve=>child.once("message",resolve));
      event.sender.postMessage("nearlink:dxgi-port",token,[port2]);
      return true;
@@ -95,6 +102,36 @@ test("独立采集进程通过隔离 preload 传输 1080p 服务帧，取消时�
       pixel: 255,
     });
     expect(result.frames).toBeGreaterThanOrEqual(30);
+    await expect
+      .poll(() => app.evaluate(() => (globalThis as any).exited))
+      .toBe(true);
+    const direct = await page.evaluate(async () => {
+      const abort = new AbortController(),
+        video = document.createElement("video");
+      video.muted = true;
+      document.body.append(video);
+      const t = await (window as any).Capture.dxgiTrack(
+        "direct",
+        60,
+        abort.signal,
+        () => {},
+      );
+      video.srcObject = new MediaStream([t]);
+      await video.play();
+      await new Promise<void>((resolve) =>
+        video.requestVideoFrameCallback(() => resolve()),
+      );
+      const size = [video.videoWidth, video.videoHeight];
+      const c = document.createElement("canvas").getContext("2d")!;
+      c.drawImage(video, 0, 0);
+      const pixel = c.getImageData(0, 0, 1, 1).data[0];
+      abort.abort();
+      t.stop();
+      return { size, pixel };
+    });
+    expect(direct.size).toEqual([1920, 1080]);
+    expect(direct.pixel).toBeGreaterThan(120);
+    expect(direct.pixel).toBeLessThan(136);
     await expect
       .poll(() => app.evaluate(() => (globalThis as any).exited))
       .toBe(true);

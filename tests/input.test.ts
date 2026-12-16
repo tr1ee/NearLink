@@ -443,3 +443,13 @@ test("H264 初始码率不强制最低值，不修改音频和重传负载", () 
   assert.equal(withVideoStartRate(expected, 14.3e6), expected);
   assert.equal(withVideoStartRate(sdp, 3e6), expected.replace("8000", "3000"));
 });
+
+test("游戏串流的起始估计只用于 H264 与 H265，桌面模式保留原配置", () => {
+  const sdp =
+    "m=video 9 RTP/AVP 98 99\r\na=rtpmap:98 H265/90000\r\na=fmtp:98 profile-id=1\r\na=rtpmap:99 rtx/90000\r\na=fmtp:99 apt=98\r\n";
+  assert.equal(withVideoStartRate(sdp, 22e6), sdp);
+  assert.equal(
+    withVideoStartRate(sdp, 22e6, true),
+    sdp.replace("profile-id=1", "profile-id=1;x-google-start-bitrate=12000"),
+  );
+});

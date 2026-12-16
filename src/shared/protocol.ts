@@ -53,6 +53,7 @@ export const qualitySchema = z.object({
   auto: z.boolean(),
 });
 export type SessionInfo = {
+  gameStream?: boolean;
   id: string;
   peerId: string;
   role: "host" | "controller";

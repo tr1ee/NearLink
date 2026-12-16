@@ -352,7 +352,11 @@ export class ChromiumMediaEngine implements MediaEngine {
       await pc.setLocalDescription(await pc.createOffer());
       const offer = pc.localDescription?.toJSON();
       if (offer?.sdp && this.adaptive && info.remotePlatform === "win32")
-        offer.sdp = withVideoStartRate(offer.sdp, this.adaptive.bitrate);
+        offer.sdp = withVideoStartRate(
+          offer.sdp,
+          this.adaptive.bitrate,
+          info.gameStream,
+        );
       this.send("offer", offer);
       this.observeFrames();
     } else {
@@ -466,7 +470,10 @@ export class ChromiumMediaEngine implements MediaEngine {
       .catch(() => null);
     let hevc = false;
     let codecs = receiverCodecs;
-    if (hevcExperiment === "hevc" && info.quality.height === 1080) {
+    if (
+      (hevcExperiment === "hevc" || info.gameStream) &&
+      info.quality.height === 1080
+    ) {
       if (info.role === "host")
         codecs =
           RTCRtpSender.getCapabilities("video")?.codecs ?? receiverCodecs;
@@ -478,7 +485,7 @@ export class ChromiumMediaEngine implements MediaEngine {
             contentType: "video/H265",
             width: 1920,
             height: 1080,
-            bitrate: 9_100_000,
+            bitrate: this.adaptive?.bitrate ?? 9_100_000,
             framerate: info.quality.fps,
           },
         };
@@ -487,7 +494,11 @@ export class ChromiumMediaEngine implements MediaEngine {
             ? mediaCaps.encodingInfo(config)
             : mediaCaps.decodingInfo(config)
         ).catch(() => null);
-        hevc = !!(support?.supported && support.powerEfficient);
+        hevc = !!(
+          support?.supported &&
+          support.powerEfficient &&
+          support.smooth
+        );
       }
     }
     if (this.pc !== pc) return;
@@ -651,17 +662,41 @@ export class ChromiumMediaEngine implements MediaEngine {
         },
       );
     let stream: MediaStream;
-    if (source.captureBackend === "service") {
-      const nativeTrack = await dxgiTrack(
-        info.id,
-        fps,
-        abort.signal,
-        (track) => this.recoverDxgi(track),
-        (epoch) => this.announceDesktop(epoch),
-      );
+    // Start duplication independently of Chromium. A failed WGC request
+    // must not prevent DXGI from obtaining the first frame.
+    const wantsDxgi =
+      source.captureBackend === "dxgi" &&
+      !info.quality.auto &&
+      info.quality.height === 1080 &&
+      width === 1920 &&
+      height === 1080 &&
+      display.rotation === 0 &&
+      Math.round(display.width * display.scale) === 1920 &&
+      Math.round(display.height * display.scale) === 1080;
+    let direct: MediaStreamTrack | undefined;
+    if (wantsDxgi && !this.dxgiFailed) {
+      try {
+        direct = await dxgiTrack(info.id, fps, abort.signal, (track) =>
+          this.recoverDxgi(track),
+        );
+      } catch {
+        abort.signal.throwIfAborted();
+        this.dxgiFailed = true;
+      }
+    }
+    if (source.captureBackend === "service" || direct) {
+      const nativeTrack =
+        direct ??
+        (await dxgiTrack(
+          info.id,
+          fps,
+          abort.signal,
+          (track) => this.recoverDxgi(track),
+          (epoch) => this.announceDesktop(epoch),
+        ));
       nativeTrack.contentHint = "motion";
       this.captureModes.set(nativeTrack, {
-        backend: "service",
+        backend: direct ? "dxgi" : "service",
         fps,
         fallback: false,
       });
@@ -683,6 +718,15 @@ export class ChromiumMediaEngine implements MediaEngine {
         for (const track of audio.getVideoTracks()) track.stop();
         for (const track of audio.getAudioTracks()) stream.addTrack(track);
       } catch {}
+      if (abort.signal.aborted || generation !== this.generation) {
+        for (const t of stream.getTracks()) t.stop();
+        throw new DOMException("采集已取消", "AbortError");
+      }
+      if (direct?.readyState === "ended") {
+        for (const t of stream.getTracks()) t.stop();
+        this.dxgiFailed = true;
+        return this.capture();
+      }
       this.capturingStreams.add(stream);
       this.trace("capture-ready");
       return stream;
@@ -712,38 +756,6 @@ export class ChromiumMediaEngine implements MediaEngine {
       throw new DOMException("采集已取消", "AbortError");
     }
     this.capturingStreams.add(stream);
-    const wantsDxgi =
-      source.captureBackend === "dxgi" &&
-      !info.quality.auto &&
-      info.quality.height === 1080 &&
-      width === 1920 &&
-      height === 1080 &&
-      display.rotation === 0;
-    if (wantsDxgi && !this.dxgiFailed) {
-      try {
-        const nativeTrack = await dxgiTrack(
-          info.id,
-          fps,
-          abort.signal,
-          (track) => this.recoverDxgi(track),
-        );
-        for (const chromiumTrack of stream.getVideoTracks()) {
-          chromiumTrack.stop();
-          stream.removeTrack(chromiumTrack);
-        }
-        nativeTrack.contentHint = "motion";
-        this.captureModes.set(nativeTrack, {
-          backend: "dxgi",
-          fps,
-          fallback: false,
-        });
-        stream.addTrack(nativeTrack);
-        return stream;
-      } catch (error) {
-        abort.signal.throwIfAborted();
-        this.dxgiFailed = true;
-      }
-    }
     for (const track of stream.getVideoTracks()) {
       this.captureModes.set(track, {
         backend: "chromium",

@@ -71,6 +71,7 @@ export async function dxgiTrack(
     void window.nearlink.invoke("capture.dxgi.close", token).catch(() => {});
   };
   let track: WritableVideoTrack;
+  let firstFrame: NativeFrame | undefined;
   try {
     await captureTask(
       Promise.all([
@@ -82,6 +83,21 @@ export async function dxgiTrack(
       close,
     );
     signal.throwIfAborted();
+    if (!onDesktop) {
+      // A successful DuplicateOutput alone doesn't guarantee a usable frame.
+      const deadline = performance.now() + 1800;
+      while (!firstFrame && performance.now() < deadline) {
+        signal.throwIfAborted();
+        firstFrame = await readFrame(port!);
+        if (!firstFrame) await new Promise((r) => setTimeout(r, 8));
+      }
+      signal.throwIfAborted();
+      if (
+        !(firstFrame instanceof ArrayBuffer) ||
+        firstFrame.byteLength !== 1920 * 1080 * 4
+      )
+        throw Error("DXGI 首帧不可用");
+    }
     track = new Generator({ kind: "video" });
   } catch (error) {
     close();
@@ -97,7 +113,8 @@ export async function dxgiTrack(
   const read = async () => {
     try {
       if (!active()) return;
-      const result = await readFrame(port!);
+      const result = firstFrame ?? (await readFrame(port!));
+      firstFrame = undefined;
       if (!active()) return;
       if (result) {
         const meta = result instanceof ArrayBuffer ? undefined : result;
