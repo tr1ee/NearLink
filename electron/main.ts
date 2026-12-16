@@ -14,6 +14,7 @@ import {
 } from "electron";
 import path from "node:path";
 import { installDesktopService } from "./service-install";
+import { startInstalledDesktopService } from "./service-start";
 import os from "node:os";
 import { mkdir, writeFile } from "node:fs/promises";
 import { Runtime } from "./runtime";
@@ -44,7 +45,12 @@ if (process.platform === "win32") {
     [disabled, "CalculateNativeWinOcclusion"].filter(Boolean).join(","),
   );
 }
-const lock = app.requestSingleInstanceLock();
+const handedOff = startInstalledDesktopService(
+  app.isPackaged,
+  app.getPath("userData"),
+  app.getVersion(),
+);
+const lock = !handedOff && app.requestSingleInstanceLock();
 if (!lock) app.quit();
 let runtime: Runtime;
 let updater: AppUpdater;
@@ -383,17 +389,17 @@ function updateTray() {
       ...(process.platform === "win32"
         ? [
             {
-              label: runtime.installedService
-                ? "重新安装／更新无人值守服务…"
-                : "安装无人值守服务…",
+              label: "修复管理员／游戏输入…",
               click: () => {
-                void installDesktopService(runtime!.store).catch((error) =>
-                  dialog.showMessageBox({
-                    type: "error",
-                    message: "服务安装未完成",
-                    detail: String(error?.message || error),
-                  }),
-                );
+                void installDesktopService(runtime!.store)
+                  .then(() => requestQuit())
+                  .catch((error) =>
+                    dialog.showMessageBox({
+                      type: "error",
+                      message: "服务安装未完成",
+                      detail: String(error?.message || error),
+                    }),
+                  );
               },
             },
           ]

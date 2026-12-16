@@ -21,6 +21,7 @@ std::wstring profile;
 std::string hostFingerprint,clientDigest;
 std::vector<std::string> peers;
 bool cleanupConfirmed=true;
+bool interactiveStart=false;
 
 inline void serviceStatus(DWORD state,DWORD error=0) {
   status.dwServiceType=SERVICE_WIN32_OWN_PROCESS;status.dwCurrentState=state;
@@ -182,7 +183,10 @@ void startClient() {
   }
   const auto data=L"NEARLINK_USER_DATA="+profile;environment.insert(environment.end(),data.begin(),data.end());environment.push_back(0);environment.push_back(0);
   const auto executable=root+L"\\Client\\electron.exe";
-  std::wstring command=L"\""+executable+L"\" \""+root+L"\\Client\\app\" --background";
+  std::wstring command=L"\""+executable+L"\"";
+  if(GetFileAttributesW((root+L"\\Client\\app\\package.json").c_str())!=INVALID_FILE_ATTRIBUTES)
+    command+=L" \""+root+L"\\Client\\app\"";
+  if(!interactiveStart)command+=L" --background";
   STARTUPINFOW startup{sizeof(startup)};wchar_t desktop[]=L"WinSta0\\Default";startup.lpDesktop=desktop;
   PROCESS_INFORMATION spawned{};
   if(CreateProcessAsUserW(raw,executable.c_str(),command.data(),nullptr,nullptr,FALSE,
@@ -193,6 +197,7 @@ void startClient() {
     if(!clientJob||!SetInformationJobObject(clientJob.value,JobObjectExtendedLimitInformation,&limits,sizeof(limits))||
       !AssignProcessToJobObject(clientJob.value,clientApp.value)){TerminateProcess(clientApp.value,31);clientApp.reset();return;}
     ResumeThread(thread.value);
+    interactiveStart=false;
   }
 }
 void serve(HANDLE pipe) {
@@ -224,7 +229,8 @@ void serve(HANDLE pipe) {
   }
   cleanupConfirmed=agent.stop();
 }
-void WINAPI serviceMain(DWORD,LPWSTR*) {
+void WINAPI serviceMain(DWORD argc,LPWSTR* argv) {
+  interactiveStart=argc==2&&std::wstring(argv[1])==L"interactive";
   stopEvent.reset(CreateEventW(nullptr,TRUE,FALSE,nullptr));
   statusHandle=RegisterServiceCtrlHandlerExW(serviceName,control,nullptr);if(!statusHandle)return;
   serviceStatus(SERVICE_START_PENDING);

@@ -19,17 +19,24 @@ import {
 } from "lucide-react";
 import { api, useSnapshot, message, bytes } from "./hooks";
 import { ChromiumMediaEngine } from "./media/engine";
-import type { Metrics, Quality, BenchmarkViewport } from "./shared/protocol";
+import type {
+  Metrics,
+  Quality,
+  BenchmarkViewport,
+  WindowsInputAccess,
+} from "./shared/protocol";
 import { videoPoint } from "./shared/geometry";
 import { measureLatency, type LatencyResult } from "./media/benchmark";
 import { ErrorNote, StatusDot } from "./components";
 import { isModifier, remoteKeyAction } from "./media/keyboard";
+import { inputAccessWarning } from "./media/input-access";
 const mouseButtonMask = [1, 4, 2]; // DOM order: left, middle, right.
 export default function Session() {
   const [isFullscreen, setIsFullscreen] = useState(true);
   const [gameMode, setGameMode] = useState(false);
   const [locked, setLocked] = useState(false);
   const [hostVersion, setHostVersion] = useState("");
+  const [inputAccess, setInputAccess] = useState<WindowsInputAccess>();
   const gameModeRef = useRef(false);
   gameModeRef.current = gameMode;
   const relativeHeld = useRef(new Set<number>());
@@ -71,16 +78,26 @@ export default function Session() {
   useEffect(() => {
     let valid = true;
     setHostVersion("");
-    if (session?.peerId && session.state === "connected")
-      void api
+    setInputAccess(undefined);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const refresh = async () => {
+      if (!session?.peerId || session.state !== "connected") return;
+      await api
         .invoke("device.info", session.peerId)
         .then((info) => {
           if (valid && typeof info?.version === "string")
             setHostVersion(info.version.slice(0, 32));
+          if (valid) setInputAccess(info?.inputWorker?.access);
         })
-        .catch(() => {});
+        .catch(() => {
+          if (valid) setInputAccess(undefined);
+        });
+      if (valid) timer = setTimeout(() => void refresh(), 2000);
+    };
+    void refresh();
     return () => {
       valid = false;
+      clearTimeout(timer);
     };
   }, [session?.peerId, session?.state]);
   const peer = state?.devices.find((d) => d.id === session?.peerId);
@@ -842,6 +859,7 @@ export default function Session() {
       ) : null}
       {panel ? (
         <aside className="session-panel">
+          <ErrorNote text={inputAccessWarning(inputAccess)} />
           <header>
             <h2>{panel === "quality" ? "画质设置" : "性能诊断"}</h2>
             <button
@@ -1263,7 +1281,12 @@ export default function Session() {
           <ErrorNote text={error} />
         </aside>
       ) : null}
-      {error && !panel ? (
+      {!panel && !session?.viewOnly && inputAccessWarning(inputAccess) && (
+        <div className="session-error" role="status">
+          {inputAccessWarning(inputAccess)}
+        </div>
+      )}
+      {error && !panel && !inputAccessWarning(inputAccess) ? (
         <button className="session-error" onClick={() => setError("")}>
           {error}
           <X size={14} />

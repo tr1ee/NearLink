@@ -159,6 +159,12 @@ export type ClipboardPayload = {
   text?: string;
   png?: string;
 };
+export type WindowsInputAccess = {
+  state: "available" | "higher-integrity" | "unknown";
+  backend: "direct" | "service" | "helper";
+  workerIntegrity: number;
+  foregroundIntegrity: number;
+};
 export type InputResult =
   | "applied"
   | "native-rejected"

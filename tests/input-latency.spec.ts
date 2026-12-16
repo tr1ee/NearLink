@@ -517,6 +517,8 @@ test("隐藏窗口真实WebRTC：输入反馈、原生分辨率、独立音画�
       const invoke = w.nearlink.invoke;
       w.nearlink.invoke = (method: string, ...args: any[]) => {
         w.uiInvokes.push(method);
+        if (method === "device.info")
+          return Promise.resolve({version: "0.1.20", inputWorker: {access: w.inputAccess}});
         if (method === "input.local-buttons")
           return Promise.resolve(w.localButtons ?? null);
         if (method === "clipboard.flush" && w.holdPaste)
@@ -578,6 +580,14 @@ test("隐藏窗口真实WebRTC：输入反馈、原生分辨率、独立音画�
       })
       .toBe(1);
     expect(errors).toEqual([]);
+    await controller.evaluate(() => {
+      (window as any).inputAccess = {state: "higher-integrity", backend: "direct", workerIntegrity: 8192, foregroundIntegrity: 12288};
+    });
+    await expect(controller.getByRole("status")).toContainText("前台程序的权限高于 NearLink");
+    await controller.evaluate(() => {
+      (window as any).inputAccess = {state: "available", backend: "service", workerIntegrity: 8192, foregroundIntegrity: 12288};
+    });
+    await expect(controller.getByRole("status")).toHaveCount(0);
     await expect(
       controller.getByText("模拟被控电脑", { exact: true }),
     ).toBeVisible();

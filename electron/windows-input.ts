@@ -7,6 +7,7 @@ import {
 import path from "node:path";
 import type { InputScope } from "./input-state";
 import type { DevelopmentInputHelper } from "./development-input-helper";
+import type { WindowsInputAccess } from "../src/shared/protocol";
 export class WindowsInputService {
   private child?: UtilityProcess;
   private scope: InputScope | null = null;
@@ -16,6 +17,7 @@ export class WindowsInputService {
   };
   private handledAuthority?: string;
   private serviceMapping?: string;
+  private access?: WindowsInputAccess;
   constructor(
     private nativePath: string,
     private report: (event: string, details?: any) => void = () => {},
@@ -117,6 +119,11 @@ export class WindowsInputService {
           )
             this.handledAuthority = m.authority;
           this.report("helper-status", this.helper);
+        } else if (m?.type === "input-access") {
+          if (!this.scope?.allowed || this.scope.sessionId !== m.sessionId)
+            return;
+          this.access = m.access;
+          this.report("input-access", this.access);
         } else if (m?.type === "helper-diagnostic") {
           this.report("helper-diagnostic", m.sample);
         } else if (
@@ -135,6 +142,8 @@ export class WindowsInputService {
     });
   }
   configure(scope: InputScope | null) {
+    if (!scope?.allowed || scope.sessionId !== this.scope?.sessionId)
+      this.access = undefined;
     this.scope = scope;
     if (this.ready) this.child?.postMessage({ type: "configure", scope });
   }
@@ -150,7 +159,12 @@ export class WindowsInputService {
     if (this.ready) this.child?.postMessage({ type: "release" });
   }
   status() {
-    return { ready: this.ready, pid: this.child?.pid, helper: this.helper };
+    return {
+      ready: this.ready,
+      pid: this.child?.pid,
+      helper: this.helper,
+      access: this.access,
+    };
   }
   captureMapping(sessionId: string) {
     if (

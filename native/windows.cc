@@ -12,6 +12,7 @@
 #include <string>
 #include "windows-input-command.h"
 #include "windows-mouse.h"
+#include "windows-input-access.h"
 static std::set<WORD> heldKeys;
 static std::map<std::string,WORD> keyMap={{"Enter",VK_RETURN},{"Tab",VK_TAB},{"Space",VK_SPACE},{"Backspace",VK_BACK},{"Escape",VK_ESCAPE},{"Delete",VK_DELETE},{"Insert",VK_INSERT},{"Home",VK_HOME},{"End",VK_END},{"PageUp",VK_PRIOR},{"PageDown",VK_NEXT},{"ArrowLeft",VK_LEFT},{"ArrowRight",VK_RIGHT},{"ArrowUp",VK_UP},{"ArrowDown",VK_DOWN},{"ControlLeft",VK_LCONTROL},{"ControlRight",VK_RCONTROL},{"ShiftLeft",VK_LSHIFT},{"ShiftRight",VK_RSHIFT},{"AltLeft",VK_LMENU},{"AltRight",VK_RMENU},{"MetaLeft",VK_LWIN},{"MetaRight",VK_RWIN},{"CapsLock",VK_CAPITAL},{"Minus",VK_OEM_MINUS},{"Equal",VK_OEM_PLUS},{"BracketLeft",VK_OEM_4},{"BracketRight",VK_OEM_6},{"Backslash",VK_OEM_5},{"Semicolon",VK_OEM_1},{"Quote",VK_OEM_7},{"Backquote",VK_OEM_3},{"Comma",VK_OEM_COMMA},{"Period",VK_OEM_PERIOD},{"Slash",VK_OEM_2},{"NumpadEnter",VK_RETURN},{"NumpadAdd",VK_ADD},{"NumpadSubtract",VK_SUBTRACT},{"NumpadMultiply",VK_MULTIPLY},{"NumpadDivide",VK_DIVIDE},{"NumpadDecimal",VK_DECIMAL}};
 static uint32_t lastNativeRequested=0,lastNativeQueued=0,lastNativeError=0;
@@ -290,6 +291,21 @@ static NativeInputOutcome applyNativeInput(const NativeInputCommand& command) {
 #ifndef NEARLINK_STANDALONE_INPUT
 #include "windows-input-bridge.h"
 #include "windows-service-client.h"
+static napi_value InputAccess(napi_env env, napi_callback_info) {
+  const auto sample = inputaccess::foreground();
+  const bool service = desktopServiceClient.engaged();
+  const bool helper = helperBridge.engaged();
+  const char* state = service || helper ? "available" :
+    sample.access == inputaccess::Access::higherIntegrity ? "higher-integrity" :
+    sample.access == inputaccess::Access::available ? "available" : "unknown";
+  napi_value result;
+  napi_create_object(env, &result);
+  setString(env, result, "state", state);
+  setString(env, result, "backend", service ? "service" : helper ? "helper" : "direct");
+  SetNum(env, result, "workerIntegrity", sample.source.integrity);
+  SetNum(env, result, "foregroundIntegrity", sample.target.integrity);
+  return result;
+}
 static napi_value Input(napi_env env, napi_callback_info info) {
   size_t argc=1; napi_value args[1]; napi_get_cb_info(env,info,&argc,args,nullptr,nullptr);
   if(!argc) return JSBool(env,false);
@@ -326,6 +342,7 @@ static napi_value Init(napi_env env, napi_value exports) {
   initKeys();
   const napi_property_descriptor properties[] = {
     {"input", 0, Input, 0, 0, 0, napi_default, 0},
+    {"inputAccess", 0, InputAccess, 0, 0, 0, napi_default, 0},
     {"beginDesktopService",0,BeginDesktopService,0,0,0,napi_default,0},
     {"authenticateDesktopService",0,AuthenticateDesktopService,0,0,0,napi_default,0},
     {"configureDesktopService",0,ConfigureDesktopService,0,0,0,napi_default,0},

@@ -19,6 +19,7 @@ test("安装服务每次重连使用设备证明，观看租约不授予输入�
     native,
     `const fs=require('fs');const record=event=>fs.appendFileSync(${JSON.stringify(events)},JSON.stringify(event)+'\\n');
     exports.input=input=>{record(input);return true};
+    exports.inputAccess=()=>({state:'available',backend:'service',workerIntegrity:8192,foregroundIntegrity:12288});
     exports.beginDesktopService=scope=>{record({type:'service-begin',allowed:scope.allowed});return 'synthetic-bound-challenge'};
     exports.authenticateDesktopService=proof=>{record({type:'service-auth'});return proof.proof==='synthetic-proof'};
     exports.configureDesktopService=scope=>{record({type:'service-configure',allowed:scope.allowed});return true};
@@ -111,6 +112,14 @@ test("安装服务每次重连使用设备证明，观看租约不授予输入�
         ),
       )
       .toBe("service-ready");
+    await expect
+      .poll(() =>
+        app.evaluate(
+          () =>
+            (globalThis as any).installedServiceTest.status().access?.backend,
+        ),
+      )
+      .toBe("service");
     expect(
       await host.evaluate(() =>
         window.nearlink.invoke("media.input", "service-fixture", {
@@ -263,6 +272,7 @@ test("UI主线程停止调度时，生产预加载直连真实Utility进程仍�
     native,
     `const fs = require('fs');
     let samples = [];
+    exports.inputAccess = () => ({state:'higher-integrity',backend:'direct',workerIntegrity:8192,foregroundIntegrity:12288});
     exports.input = input => {
       fs.appendFileSync(${JSON.stringify(events)}, JSON.stringify({ at: Date.now(), type: input.type, down: input.down }) + '\\n');
       if (input.type === 'button' && !input.down) samples.push(${JSON.stringify(gesture)});
@@ -348,6 +358,13 @@ test("UI主线程停止调度时，生产预加载直连真实Utility进程仍�
       )
       .toBe(true);
     await writeFile(events, "");
+    await expect
+      .poll(() =>
+        app.evaluate(
+          () => (globalThis as any).inputTestService.status().access?.state,
+        ),
+      )
+      .toBe("higher-integrity");
     await host.evaluate(() => {
       const w = window as any;
       w.directResults = [];
@@ -429,6 +446,7 @@ test("UI主线程停止调度时，生产预加载直连真实Utility进程仍�
     ).toEqual([true, false]);
     expect(records.some((e) => e.type === "key")).toBe(false);
     await app.evaluate(async () => (globalThis as any).inputTestService.stop());
+    await mkdir("outputs", { recursive: true });
     await writeFile(
       "outputs/input-worker-validation.json",
       JSON.stringify(

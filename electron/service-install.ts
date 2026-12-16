@@ -116,8 +116,9 @@ export async function installDesktopService(store: IdentityStore) {
   await dialog.showMessageBox({
     type: "info",
     title: "NearLink",
-    message: "无人值守服务已安装",
+    message: "管理员／游戏输入服务已就绪",
+    buttons: ["切换到服务"],
     detail:
-      "请完全退出本实例。服务会自动以普通权限启动已保护的 NearLink，之后已批准设备重连无需再次本机确认。",
+      "当前连接将断开，NearLink 将切换到刚安装的同版本桌面服务。请从 Mac 重新连接。界面和视频进程保持普通权限，已批准的服务负责管理员应用的键鼠输入。",
   });
 }

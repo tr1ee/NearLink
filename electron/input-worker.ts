@@ -12,6 +12,8 @@ let pendingApproval = false;
 let helperAuthority = "";
 let attemptedAuthority = "";
 let lastHelperDiagnostic = "";
+let lastInputAccess = "";
+let inputAccessAt = 0;
 let installedService = false;
 let serviceAuthority = "";
 let serviceFailed = false;
@@ -202,7 +204,29 @@ async function configureScope(scope: InputScope | null) {
 
 function flushMouseDiagnostics() {
   try {
-    if (!pendingApproval && serviceAuthority && native.desktopServiceDiagnostics) {
+    if (
+      latestScope?.allowed &&
+      !pendingApproval &&
+      native.inputAccess &&
+      Date.now() - inputAccessAt >= 1000
+    ) {
+      inputAccessAt = Date.now();
+      const access = native.inputAccess();
+      const key = JSON.stringify([latestScope.sessionId, access]);
+      if (key !== lastInputAccess) {
+        lastInputAccess = key;
+        parent.postMessage({
+          type: "input-access",
+          sessionId: latestScope.sessionId,
+          access,
+        });
+      }
+    }
+    if (
+      !pendingApproval &&
+      serviceAuthority &&
+      native.desktopServiceDiagnostics
+    ) {
       const sample = native.desktopServiceDiagnostics();
       const key = JSON.stringify(sample);
       if (key !== lastHelperDiagnostic) {
