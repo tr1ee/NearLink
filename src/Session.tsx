@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import {
   Monitor,
+  Gamepad2,
+  MousePointer2,
   Folder,
   Volume2,
   VolumeX,
@@ -25,6 +27,12 @@ import { isModifier, remoteKeyAction } from "./media/keyboard";
 const mouseButtonMask = [1, 4, 2]; // DOM order: left, middle, right.
 export default function Session() {
   const [isFullscreen, setIsFullscreen] = useState(true);
+  const [gameMode, setGameMode] = useState(false);
+  const [locked, setLocked] = useState(false);
+  const [hostVersion, setHostVersion] = useState("");
+  const gameModeRef = useRef(false);
+  gameModeRef.current = gameMode;
+  const relativeHeld = useRef(new Set<number>());
   const [pixelMode, setPixelMode] = useState(false);
   const [videoSize, setVideoSize] = useState({ width: 0, height: 0 });
   const { state } = useSnapshot();
@@ -57,6 +65,21 @@ export default function Session() {
   const inputEnabled = canControl && !panel && !probing;
   const inputAllowed = useRef(false);
   inputAllowed.current = inputEnabled;
+  useEffect(() => {
+    let valid = true;
+    setHostVersion("");
+    if (session?.peerId && session.state === "connected")
+      void api
+        .invoke("device.info", session.peerId)
+        .then((info) => {
+          if (valid && typeof info?.version === "string")
+            setHostVersion(info.version.slice(0, 32));
+        })
+        .catch(() => {});
+    return () => {
+      valid = false;
+    };
+  }, [session?.peerId, session?.state]);
   const peer = state?.devices.find((d) => d.id === session?.peerId);
   const focusedPanel = useRef(false);
   focusedPanel.current = !!panel;
@@ -91,6 +114,7 @@ export default function Session() {
       })
       .catch((err) => setError(message(err)));
     const off = api.on("release", () => {
+      if (document.pointerLockElement) document.exitPointerLock();
       clearInput(false);
       abort.current?.abort();
     });
@@ -120,11 +144,25 @@ export default function Session() {
   }, []);
   useEffect(() => api.on("fullscreen", setIsFullscreen), []);
   useEffect(() => {
-    const cancel = () => clearInput();
+    const cancel = () => {
+      if (document.pointerLockElement) document.exitPointerLock();
+      clearInput();
+    };
     const visibility = () => {
       if (document.hidden) cancel();
     };
     const up = (event: MouseEvent) => {
+      if (relativeHeld.current.delete(event.button)) {
+        engine.current?.input({
+          type: "button",
+          relative: true,
+          button: event.button,
+          down: false,
+          x: 0,
+          y: 0,
+        });
+        return;
+      }
       finishButton(
         event.button,
         point(event) ?? lastPoint.current,
@@ -155,23 +193,52 @@ export default function Session() {
   }, []);
   useEffect(() => {
     const focus = () => {
-      if (!focusedPanel.current) ime.current?.focus({ preventScroll: true });
+      if (!focusedPanel.current) focusInput();
     };
     window.addEventListener("focus", focus);
     return () => {
       window.removeEventListener("focus", focus);
     };
-  }, []);
+  }, [gameMode]);
   useEffect(() => {
-    if (!panel && canControl) ime.current?.focus({ preventScroll: true });
-  }, [panel, canControl, isFullscreen]);
+    if (!panel && canControl) focusInput();
+  }, [panel, canControl, isFullscreen, gameMode]);
   useEffect(() => {
     if (!inputEnabled) clearInput();
+    return () => {
+      if (document.pointerLockElement) document.exitPointerLock();
+    };
   }, [inputEnabled, session?.displayId]);
   useEffect(() => {
     const v = video.current;
     if (!v) return;
+    const change = () => {
+      const active = document.pointerLockElement === v;
+      clearInput();
+      setLocked(active);
+      if (active) {
+        setVisible(false);
+        v.focus({ preventScroll: true });
+      } else {
+        reveal();
+        if (inputAllowed.current)
+          (gameModeRef.current ? video.current : ime.current)?.focus({
+            preventScroll: true,
+          });
+      }
+    };
+    const relativeMove = (e: MouseEvent) => {
+      if (document.pointerLockElement !== v || !inputAllowed.current) return;
+      const delta = (n: number) =>
+        Math.max(-2000, Math.min(2000, Math.round(n)));
+      const dx = delta(e.movementX),
+        dy = delta(e.movementY);
+      if (dx || dy) engine.current?.input({ type: "relative", dx, dy });
+    };
+    document.addEventListener("pointerlockchange", change);
+    v.addEventListener("mousemove", relativeMove);
     const move = (event: Event) => {
+      if (document.pointerLockElement === v) return;
       if (
         !(event instanceof PointerEvent) ||
         event.pointerType !== "mouse" ||
@@ -205,7 +272,10 @@ export default function Session() {
       v.addEventListener("pointerrawupdate", move, { passive: true });
     const wheel = (e: WheelEvent) => {
       e.preventDefault();
-      if (inputAllowed.current && point(e))
+      if (
+        inputAllowed.current &&
+        (document.pointerLockElement === v || point(e))
+      )
         engine.current?.input({
           type: "wheel",
           dx: Math.max(-2000, Math.min(2000, e.deltaX)),
@@ -214,6 +284,8 @@ export default function Session() {
     };
     v.addEventListener("wheel", wheel, { passive: false });
     return () => {
+      document.removeEventListener("pointerlockchange", change);
+      v.removeEventListener("mousemove", relativeMove);
       v.removeEventListener("pointerrawupdate", move);
       v.removeEventListener("wheel", wheel);
     };
@@ -276,7 +348,11 @@ export default function Session() {
     }, 32);
   }
   function clearInput(send = true) {
-    const held = pressedButtons.current.size || forwarded.current.size;
+    const held =
+      pressedButtons.current.size ||
+      forwarded.current.size ||
+      relativeHeld.current.size;
+    relativeHeld.current.clear();
     pressedButtons.current.clear();
     buttonPressEpoch.current++;
     forwarded.current.clear();
@@ -296,6 +372,60 @@ export default function Session() {
           v.videoHeight,
         )
       : null;
+  }
+  useEffect(() => {
+    if (!gameMode || !inputEnabled) return;
+    const handle = (e: KeyboardEvent) => {
+      if (!inputAllowed.current || !e.code || e.code === "Unidentified") return;
+      if (e.code === "Escape" && document.pointerLockElement) {
+        e.preventDefault();
+        e.stopPropagation();
+        document.exitPointerLock();
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.type === "keydown") {
+        if (e.repeat || forwarded.current.has(e.code)) return;
+        forwarded.current.set(e.code, e.code);
+        engine.current?.input({
+          type: "key",
+          code: e.code,
+          down: true,
+          physical: true,
+        });
+      } else if (forwarded.current.delete(e.code)) {
+        engine.current?.input({
+          type: "key",
+          code: e.code,
+          down: false,
+          physical: true,
+        });
+      }
+      if (e.type === "keyup" && e.code.startsWith("Meta") && !e.metaKey) {
+        for (const code of forwarded.current.keys())
+          if (!isModifier(code)) {
+            forwarded.current.delete(code);
+            engine.current?.input({
+              type: "key",
+              code,
+              down: false,
+              physical: true,
+            });
+          }
+      }
+    };
+    window.addEventListener("keydown", handle, true);
+    window.addEventListener("keyup", handle, true);
+    video.current?.focus({ preventScroll: true });
+    return () => {
+      window.removeEventListener("keydown", handle, true);
+      window.removeEventListener("keyup", handle, true);
+      clearInput();
+    };
+  }, [gameMode, inputEnabled, session?.displayId]);
+  function focusInput() {
+    (gameMode ? video.current : ime.current)?.focus({ preventScroll: true });
   }
   function keyDown(e: React.KeyboardEvent) {
     if (!inputAllowed.current) return;
@@ -342,7 +472,7 @@ export default function Session() {
     }
   }
   function commit(e: React.FormEvent<HTMLTextAreaElement>) {
-    if ((e.nativeEvent as InputEvent).isComposing) return;
+    if (gameMode || (e.nativeEvent as InputEvent).isComposing) return;
     const text = e.currentTarget.value;
     if (text && inputAllowed.current) {
       engine.current?.input({ type: "text", text });
@@ -403,6 +533,7 @@ export default function Session() {
         <div className="video-surface">
           <video
             ref={video}
+            tabIndex={-1}
             autoPlay
             playsInline
             draggable={false}
@@ -442,6 +573,7 @@ export default function Session() {
               e.currentTarget.classList.remove("remote-cursor-only")
             }
             onPointerMove={(e) => {
+              if (document.pointerLockElement === e.currentTarget) return;
               if (e.clientY < 70) reveal();
               const p = point(e);
               e.currentTarget.classList.toggle(
@@ -469,6 +601,7 @@ export default function Session() {
               }
             }}
             onPointerDown={(e) => {
+              if (document.pointerLockElement === e.currentTarget) return;
               if (
                 inputEnabled &&
                 e.pointerType === "mouse" &&
@@ -480,6 +613,19 @@ export default function Session() {
             }}
             onMouseDown={(e) => {
               if (!inputEnabled || e.button < 0 || e.button > 2) return;
+              if (document.pointerLockElement === e.currentTarget) {
+                e.preventDefault();
+                relativeHeld.current.add(e.button);
+                engine.current?.input({
+                  type: "button",
+                  relative: true,
+                  button: e.button,
+                  down: true,
+                  x: 0,
+                  y: 0,
+                });
+                return;
+              }
               const p = point(e);
               if (p) {
                 // Keep the hidden IME field focused. Otherwise the browser's
@@ -492,7 +638,7 @@ export default function Session() {
                   ime.current.style.left = `${e.clientX}px`;
                   ime.current.style.top = `${e.clientY}px`;
                 }
-                ime.current?.focus({ preventScroll: true });
+                focusInput();
                 buttonPressEpoch.current++;
                 pressedButtons.current.set(e.button, e.timeStamp);
                 e.currentTarget.classList.add("local-drag");
@@ -531,7 +677,7 @@ export default function Session() {
       </div>
       <textarea
         ref={ime}
-        disabled={!canControl}
+        disabled={!canControl || gameMode}
         className="ime-input"
         aria-label="远程键盘输入"
         autoCapitalize="off"
@@ -541,7 +687,7 @@ export default function Session() {
         onKeyUp={keyUp}
         onInput={commit}
         onCompositionEnd={(e) => {
-          if (inputAllowed.current && e.data)
+          if (inputAllowed.current && !gameMode && e.data)
             engine.current?.input({ type: "text", text: e.data });
           e.currentTarget.value = "";
         }}
@@ -570,7 +716,7 @@ export default function Session() {
             value={session?.displayId ?? ""}
             onChange={(e) =>
               void applyQuality(session!.quality, e.target.value).finally(() =>
-                ime.current?.focus({ preventScroll: true }),
+                focusInput(),
               )
             }
           >
@@ -590,20 +736,65 @@ export default function Session() {
           <SlidersHorizontal size={18} />
           画质
         </button>
+        {session?.remotePlatform === "win32" && canControl && (
+          <>
+            <button
+              aria-pressed={gameMode}
+              aria-label="游戏键盘"
+              disabled={!!panel || probing}
+              title="游戏键盘 · 按物理键位发送，关闭后恢复文字输入"
+              onClick={() => {
+                clearInput();
+                setGameMode(!gameMode);
+                setError("");
+                reveal();
+              }}
+            >
+              <Gamepad2 size={18} />
+              游戏键盘
+            </button>
+            {gameMode && (
+              <button
+                aria-label="锁定鼠标"
+                title="以相对位移控制视角，按 Esc 释放鼠标"
+                disabled={!!panel || probing}
+                onClick={() => {
+                  if (!engine.current?.relativePointerSupported) {
+                    setError(
+                      "相对鼠标需 Windows 实际运行 0.1.18 或更新版本，请检查性能诊断中的版本。",
+                    );
+                    focusInput();
+                    return;
+                  }
+                  const v = video.current;
+                  if (!v) return;
+                  clearInput();
+                  v.focus({ preventScroll: true });
+                  void v
+                    .requestPointerLock()
+                    .catch(() =>
+                      setError("未能锁定鼠标，请聚焦远控窗口后重试。"),
+                    );
+                }}
+              >
+                <MousePointer2 size={16} />
+                锁定鼠标
+              </button>
+            )}
+          </>
+        )}
         <button
           aria-label={volume ? "静音" : "开启声音"}
           onClick={() => {
             setVolume(volume ? 0 : 1);
-            ime.current?.focus({ preventScroll: true });
+            focusInput();
           }}
         >
           {volume ? <Volume2 size={18} /> : <VolumeX size={18} />}
         </button>
         <button
           onClick={() =>
-            void api
-              .invoke("window.fullscreen")
-              .then(() => ime.current?.focus({ preventScroll: true }))
+            void api.invoke("window.fullscreen").then(() => focusInput())
           }
           title={isFullscreen ? "退出全屏" : "进入全屏"}
         >
@@ -625,6 +816,9 @@ export default function Session() {
           断开
         </button>
       </nav>
+      {locked && (
+        <div className="pointer-lock-hint">相对鼠标 · 按 Esc 释放</div>
+      )}
       {session?.state !== "connected" ? (
         <div className="connection-overlay">
           <div className="connection-spinner" />
@@ -787,6 +981,10 @@ export default function Session() {
                   }
                 />
                 <Metric
+                  label="被控端运行版本"
+                  value={hostVersion || "未报告"}
+                />
+                <Metric
                   label="视频采集"
                   value={
                     metrics?.captureFallback
@@ -879,6 +1077,18 @@ export default function Session() {
                       label="已执行 / 已收到松开"
                       value={`${metrics.inputButtons.appliedUp} / ${metrics.inputButtons.up}`}
                     />
+                    {metrics.inputButtons.keyEvents !== undefined && (
+                      <>
+                        <Metric
+                          label="按键已执行 / 尝试"
+                          value={`${metrics.inputButtons.appliedKeys} / ${metrics.inputButtons.keyEvents}`}
+                        />
+                        <Metric
+                          label="相对移动已执行 / 尝试"
+                          value={`${metrics.inputButtons.appliedRelativeMoves} / ${metrics.inputButtons.relativeMoves}`}
+                        />
+                      </>
+                    )}
                     {!!metrics.inputButtons.alreadyUp && (
                       <Metric
                         label="按键已松开时收到的抬起"
@@ -920,6 +1130,10 @@ export default function Session() {
                       ? `${metrics.encodeMs.toFixed(1)} / ${metrics.decodeMs.toFixed(1)} ms`
                       : "—"
                   }
+                />
+                <Metric
+                  label="解码平均 QP（同编码下越低越清晰）"
+                  value={metrics?.averageQp?.toFixed(1) ?? "未报告"}
                 />
                 <Metric
                   label="实际码率"

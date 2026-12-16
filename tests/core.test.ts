@@ -146,7 +146,7 @@ test("拥塞先降码率，再降分辨率，恢复存在滞后", () => {
     last = q.sample(m, i * 3000) ?? last;
     assert(q.bitrate <= previousRate, "拥塞降档不能提高码率");
   }
-  assert(q.bitrate < 45e6);
+  assert(q.bitrate < 60e6);
   assert(q.height < 2160);
   assert.equal(q.fps, 60);
   const h = q.height;
@@ -172,7 +172,7 @@ test("静态桌面的低帧率不会被误判为编码拥塞", () => {
   } as Metrics;
   for (let i = 1; i < 20; i++) q.sample(m, i * 3000);
   assert.equal(q.height, 2160);
-  assert(q.bitrate >= 45_000_000 * 0.65 && q.bitrate <= 45_000_000);
+  assert(q.bitrate >= 60_000_000 * 0.65 && q.bitrate <= 60_000_000);
 });
 test("稳定Wi-Fi延迟与播放缓冲不会触发分辨率下降，持续丢包仍会降档", () => {
   const q = new AdaptiveQuality({ height: 2160, fps: 60, auto: true });
@@ -187,7 +187,7 @@ test("稳定Wi-Fi延迟与播放缓冲不会触发分辨率下降，持续丢包
   } as Metrics;
   for (let i = 1; i < 35; i++) q.sample(m, i * 3000);
   assert.equal(q.height, 2160);
-  assert(q.bitrate >= 45e6 * 0.65 && q.bitrate <= 45e6);
+  assert(q.bitrate >= 60e6 * 0.65 && q.bitrate <= 60e6);
   for (let i = 35; i < 60; i++) q.sample({ ...m, loss: 0.08 }, i * 3000);
   assert(q.height < 2160);
 });

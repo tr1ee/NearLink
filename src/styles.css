@@ -1134,6 +1134,7 @@ input:not([type="range"]) {
   color: #292e36;
   font-size: 12px;
   max-width: calc(100% - 30px);
+  overflow-x: auto;
 }
 .session-toolbar.shown {
   transform: translate(-50%, 0);
@@ -1340,3 +1341,12 @@ input:not([type="range"]) {
     transition: none !important;
   }
 }
+
+.remote-video:focus {outline:none}
+.session-toolbar button[aria-pressed="true"] { color:#116346;background:#dbf5e9; }
+.pointer-lock-hint {
+  position:absolute;top:10px;left:50%;transform:translateX(-50%);
+  pointer-events:none;background:#101216c9;color:#fff;padding:6px 12px;
+  border-radius:7px;font-size:12px;animation:lock-hint 4s forwards;
+}
+@keyframes lock-hint { 0%,75% {opacity:1} 100% {opacity:0} }

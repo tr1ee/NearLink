@@ -12,7 +12,7 @@ namespace inputwire {
 constexpr uint32_t magic = 0x31494c4e;
 constexpr uint64_t leaseMs = 4000;
 enum class Op : uint32_t { hello = 1, configure, heartbeat, input, release, shutdown };
-enum class Kind : uint32_t { move = 1, button, wheel, key, text, paste };
+enum class Kind : uint32_t { move = 1, button, wheel, key, text, paste, relative, relativeButton, scanKey };
 struct Packet {
   uint32_t signature = magic, version = 1;
   uint64_t sequence = 0;
@@ -46,6 +46,9 @@ inline bool validPacket(const Packet& p, size_t bytes, uint64_t previous) {
 }
 inline bool decode(const Packet& p, NativeInputCommand& command) {
   switch(p.kind) {
+    case Kind::relative: command.type="relative"; break;
+    case Kind::relativeButton: command.type="relativeButton"; break;
+    case Kind::scanKey: command.type="scanKey"; break;
     case Kind::move: command.type="move"; break;
     case Kind::button: command.type="button"; break;
     case Kind::wheel: command.type="wheel"; break;

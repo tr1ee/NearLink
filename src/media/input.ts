@@ -70,6 +70,10 @@ export class BoundedInputReceiver {
     alreadyUp: 0,
     trayClicks: 0,
     deferredDowns: 0,
+    keyEvents: 0,
+    appliedKeys: 0,
+    relativeMoves: 0,
+    appliedRelativeMoves: 0,
   };
   constructor(
     private apply: (event: InputEvent) => Promise<unknown>,
@@ -93,6 +97,19 @@ export class BoundedInputReceiver {
       if (this.move) this.coalesced++;
       this.move = event;
     } else {
+      // Relative positions are deltas. Merge only adjacent motion from the
+      // same desktop, never through a click, key, release or epoch change.
+      const tail = this.commands.at(-1);
+      if (
+        event.type === "relative" &&
+        tail?.type === "relative" &&
+        tail.desktopEpoch === event.desktopEpoch
+      ) {
+        tail.dx = Math.max(-2000, Math.min(2000, tail.dx + event.dx));
+        tail.dy = Math.max(-2000, Math.min(2000, tail.dy + event.dy));
+        this.coalesced++;
+        return;
+      }
       if (event.type === "button") this.buttons[event.down ? "down" : "up"]++;
       // Reliable button/release events must still execute when a later motion
       // overtakes them on the unordered channel. Only stale motion is dropped.
@@ -156,6 +173,17 @@ export class BoundedInputReceiver {
           result === "tray-click" ||
           result === "tray-drag-start";
         if (result === "tray-drag-start") this.buttons.appliedDown++;
+        // Aggregate results only. Never retain individual keys or positions.
+        if (next.type === "key" || next.type === "relative") {
+          this.buttons[next.type === "key" ? "keyEvents" : "relativeMoves"]++;
+          if (applied)
+            this.buttons[
+              next.type === "key" ? "appliedKeys" : "appliedRelativeMoves"
+            ]++;
+          else if (result === "native-rejected") this.buttons.nativeRejected++;
+          else if (result === "unauthorized") this.buttons.unauthorized++;
+          else this.buttons.unavailable++;
+        }
         if (next.type === "button") {
           if (result === "tray-click") {
             this.buttons.trayClicks++;

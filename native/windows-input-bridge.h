@@ -92,7 +92,10 @@ class InputHelperBridge {
   NativeInputOutcome input(const NativeInputCommand& command) {
     if(command.type=="release"&&process_&&WaitForSingleObject(process_.value,0)==WAIT_OBJECT_0&&stop())return NativeInputOutcome::applied;
     auto p=packet(command.type=="release"?inputwire::Op::release:inputwire::Op::input);
-    if(command.type=="move")p.kind=inputwire::Kind::move;
+    if(command.type=="relative")p.kind=inputwire::Kind::relative;
+    else if(command.type=="relativeButton")p.kind=inputwire::Kind::relativeButton;
+    else if(command.type=="scanKey")p.kind=inputwire::Kind::scanKey;
+    else if(command.type=="move")p.kind=inputwire::Kind::move;
     else if(command.type=="button")p.kind=inputwire::Kind::button;
     else if(command.type=="wheel")p.kind=inputwire::Kind::wheel;
     else if(command.type=="key")p.kind=inputwire::Kind::key;

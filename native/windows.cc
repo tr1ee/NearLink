@@ -183,7 +183,8 @@ static napi_value TakeMouseDiagnostics(napi_env env, napi_callback_info) {
   return array;
 }
 #endif
-static bool key(WORD k, bool down) {
+static std::set<WORD> heldScans;
+static bool key(WORD k, bool down, bool physical=false) {
   INPUT input{};
   input.type = INPUT_KEYBOARD;
   input.ki.wVk = k;
@@ -191,7 +192,14 @@ static bool key(WORD k, bool down) {
     k == VK_RIGHT || k == VK_UP || k == VK_DOWN || k == VK_HOME ||
     k == VK_END || k == VK_INSERT || k == VK_DELETE || k == VK_LWIN || k == VK_RWIN;
   input.ki.dwFlags = (down ? 0 : KEYEVENTF_KEYUP) | (extended ? KEYEVENTF_EXTENDEDKEY : 0);
+  const bool scan = down ? physical : heldScans.count(k)!=0;
+  if(scan) input.ki.wScan=static_cast<WORD>(MapVirtualKeyW(k,MAPVK_VK_TO_VSC));
+  if(scan && input.ki.wScan) {
+    input.ki.wVk=0;
+    input.ki.dwFlags |= KEYEVENTF_SCANCODE;
+  }
   if (!send(input)) return false;
+  if (down && scan) heldScans.insert(k); else heldScans.erase(k);
   if (down) heldKeys.insert(k);
   else heldKeys.erase(k);
   return true;
@@ -234,8 +242,17 @@ static bool release() {
 static NativeInputOutcome applyNativeInput(const NativeInputCommand& command) {
  const auto& t=command.type; bool ok=true;
  if(t=="release")ok=release();
- else if(t=="move"||t=="button"){
-   const MousePoint point{LONG(command.screenX), LONG(command.screenY)};
+ else if(t=="relative"){
+   INPUT i{};i.type=INPUT_MOUSE;i.mi.dwFlags=MOUSEEVENTF_MOVE;
+   i.mi.dx=LONG(command.dx);i.mi.dy=LONG(command.dy);ok=send(i);
+ }
+ else if(t=="move"||t=="button"||t=="relativeButton"){
+   MousePoint point{LONG(command.screenX), LONG(command.screenY)};
+   if(t=="relativeButton"){
+     POINT current{};
+     if(!GetCursorPos(&current))return NativeInputOutcome::rejected;
+     point={current.x,current.y};
+   }
    const auto now = GetTickCount64();
    MouseResult result;
    if (t == "move") {
@@ -245,9 +262,9 @@ static NativeInputOutcome applyNativeInput(const NativeInputCommand& command) {
      if (b < 0 || b > 2) return NativeInputOutcome::rejected;
      const bool down = command.down;
      POINT cursor{};
-     const bool atPoint = GetCursorPos(&cursor) && cursor.x == point.x && cursor.y == point.y;
+     const bool atPoint = t=="relativeButton" || (GetCursorPos(&cursor) && cursor.x == point.x && cursor.y == point.y);
      std::optional<MousePoint> threshold;
-     if (b == 0 && down) {
+     if (b == 0 && down && t!="relativeButton") {
        pressTarget = targetAt(point);
        if (isTray(pressTarget.kind))
          threshold = MousePoint{std::abs(GetSystemMetrics(SM_CXDRAG)), std::abs(GetSystemMetrics(SM_CYDRAG))};
@@ -265,7 +282,7 @@ static NativeInputOutcome applyNativeInput(const NativeInputCommand& command) {
    }
  }
  else if(t=="wheel"){for(auto axis:{std::pair<const char*,DWORD>{"dy",MOUSEEVENTF_WHEEL},{"dx",MOUSEEVENTF_HWHEEL}}){double d=(std::string_view(axis.first)=="dy"?command.dy:command.dx);if(d){INPUT i={};i.type=INPUT_MOUSE;i.mi.dwFlags=axis.second;i.mi.mouseData=(DWORD)(LONG)(axis.second==MOUSEEVENTF_WHEEL?-d:d);ok=send(i)&&ok;}}}
- else if(t=="key"){auto code=command.code;auto it=keyMap.find(code);if(it==keyMap.end())return NativeInputOutcome::rejected;ok=key(it->second,command.down);}
+ else if(t=="key"||t=="scanKey"){auto code=command.code;auto it=keyMap.find(code);if(it==keyMap.end())return NativeInputOutcome::rejected;ok=key(it->second,command.down,t=="scanKey");}
  else if(t=="text"){auto text=command.text;int n=MultiByteToWideChar(CP_UTF8,0,text.data(),(int)text.size(),nullptr,0);std::vector<WCHAR>w(n);MultiByteToWideChar(CP_UTF8,0,text.data(),(int)text.size(),w.data(),n);for(WCHAR c:w)for(bool down:{true,false}){INPUT i={};i.type=INPUT_KEYBOARD;i.ki.wScan=c;i.ki.dwFlags=KEYEVENTF_UNICODE|(down?0:KEYEVENTF_KEYUP);ok=send(i)&&ok;}}
  else if(t=="paste"){release();ok=key(VK_CONTROL,true)&&key('V',true);key('V',false);key(VK_CONTROL,false);}
  else return NativeInputOutcome::rejected;return ok ? NativeInputOutcome::applied : NativeInputOutcome::rejected;
@@ -280,8 +297,10 @@ static napi_value Input(napi_env env, napi_callback_info info) {
   command.desktopEpoch=uint32_t(Num(env,v,"desktopEpoch"));
   if(command.type=="move"||command.type=="button") {command.screenX=LONG(Num(env,v,"screenX"));command.screenY=LONG(Num(env,v,"screenY"));}
   if(command.type=="button") {command.button=int(Num(env,v,"button"));command.down=Bool(env,v,"down");}
-  if(command.type=="wheel") {command.dx=Num(env,v,"dx");command.dy=Num(env,v,"dy");}
+  if(command.type=="wheel"||command.type=="relative") {command.dx=Num(env,v,"dx");command.dy=Num(env,v,"dy");}
   if(command.type=="key") {command.code=Str(env,v,"code");command.down=Bool(env,v,"down");}
+  if(command.type=="key"&&Bool(env,v,"physical"))command.type="scanKey";
+  if(command.type=="button"&&Bool(env,v,"relative"))command.type="relativeButton";
   if(command.type=="text") command.text=Str(env,v,"text");
   auto result=desktopServiceClient.engaged() ? desktopServiceClient.input(command) : helperBridge.engaged() ? helperBridge.input(command) : applyNativeInput(command);
   switch(result) {

@@ -23,6 +23,18 @@ static void desktopEpochIsolation() {
 }
 int wmain(int argc,wchar_t** argv) {
   desktopEpochIsolation();
+  {
+    inputwire::Packet packet;packet.sequence=1;packet.op=inputwire::Op::input;
+    NativeInputCommand command;
+    packet.kind=inputwire::Kind::scanKey;strcpy_s(packet.code,"KeyW");packet.down=1;
+    assert(inputwire::validPacket(packet,inputwire::headerBytes,0));
+    assert(inputwire::decode(packet,command)&&command.type=="scanKey"&&command.code=="KeyW"&&command.down);
+    packet.kind=inputwire::Kind::relative;packet.dx=-14;packet.dy=29;
+    assert(inputwire::decode(packet,command)&&command.type=="relative"&&command.dx==-14&&command.dy==29);
+    packet.kind=inputwire::Kind::relativeButton;packet.button=2;packet.down=0;
+    assert(inputwire::decode(packet,command)&&command.type=="relativeButton"&&command.button==2&&!command.down);
+    packet.dx=2001;assert(!inputwire::validPacket(packet,inputwire::headerBytes,0));
+  }
   assert(captureWaitTicks(0)==166666);
   assert(captureWaitTicks(100000)==66666);
   assert(captureWaitTicks(200000)==0);

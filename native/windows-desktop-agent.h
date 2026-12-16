@@ -157,7 +157,10 @@ inline int runAgent(const std::wstring& pipeName,DWORD servicePid,uint64_t creat
         RECT layout;{std::lock_guard<std::mutex> guard(state.layoutMutex);layout=state.layout;}
         const bool point=command.type=="move"||command.type=="button";
         inputStage=3;
-        if(!point||PtInRect(&layout,{command.screenX,command.screenY})) {
+        POINT current{};
+        const bool relative=command.type=="relative" || (command.type=="relativeButton" && command.down);
+        if((!point||PtInRect(&layout,{command.screenX,command.screenY})) &&
+           (!relative || (GetCursorPos(&current) && PtInRect(&layout,current)))) {
           inputStage=4;lastNativeRequested=lastNativeQueued=lastNativeError=0;
           reply.result=applyNativeInput(command);
           requested=lastNativeRequested;queued=lastNativeQueued;error=lastNativeError;

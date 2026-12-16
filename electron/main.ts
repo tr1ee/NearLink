@@ -209,8 +209,13 @@ function createWindow(
     }
   });
   if (kind === "remote") {
-    win.on("focus", () => mediaEvent(kind, "focus"));
+    win.on("focus", () => {
+      mediaEvent(kind, "focus");
+      syncRemoteDock(win, true);
+    });
+    win.on("closed", () => syncRemoteDock(win, false));
     win.on("blur", () => {
+      syncRemoteDock(win, false);
       mediaEvent(kind, "blur");
       send(win, "release", null);
     });
@@ -218,6 +223,7 @@ function createWindow(
   win.on("hide", () => {
     if (kind === "remote") {
       send(win, "release", null);
+      syncRemoteDock(win, false);
       runtime?.release();
     }
   });
@@ -267,12 +273,24 @@ function isFullscreen(win: BrowserWindow) {
     (process.platform === "darwin" && win.isSimpleFullScreen())
   );
 }
+function syncRemoteDock(win: BrowserWindow, active: boolean) {
+  if (process.platform !== "darwin" || win !== remote) return;
+  const hidden =
+    active &&
+    !quitting &&
+    !win.isDestroyed() &&
+    win.isVisible() &&
+    win.isFocused() &&
+    win.isSimpleFullScreen();
+  runtime?.native?.setRemoteDock?.({ hidden });
+}
 function setFullscreen(win: BrowserWindow, on: boolean) {
   if (on) {
     if (win === remote) win.setAspectRatio(0);
     win.show();
   }
   if (process.platform === "darwin") {
+    if (!on) syncRemoteDock(win, false);
     win.setSimpleFullScreen(on);
     send(win, "fullscreen", on);
     if (!on && win === remote) fitControllerWindow(win, true);
@@ -282,7 +300,10 @@ function setFullscreen(win: BrowserWindow, on: boolean) {
   if (win.isVisible() && (on || win === remote)) {
     if (on) app.focus({ steal: true });
     win.focus();
-    if (win === remote) win.webContents.focus();
+    if (win === remote) {
+      win.webContents.focus();
+      syncRemoteDock(win, on);
+    }
   }
 }
 function fitControllerWindow(win: BrowserWindow, force = false) {
@@ -354,6 +375,10 @@ function updateTray() {
   );
   tray.setContextMenu(
     Menu.buildFromTemplate([
+      {
+        label: `NearLink ${app.getVersion()}${runtime.installedService ? " · 无人值守服务" : ""}`,
+        enabled: false,
+      },
       { label: "打开近控", click: showHome },
       ...(process.platform === "win32"
         ? [
@@ -481,6 +506,7 @@ async function initialize() {
         frames: m.frames,
         bitrate: m.bitrate,
         bitrateLimit: m.bitrateLimit,
+        averageQp: m.averageQp,
         qualityReason: m.qualityReason,
         sendQueueMs: m.sendQueueMs,
         frameDrops: m.frameDrops,
@@ -522,6 +548,7 @@ async function initialize() {
   );
   runtime.on("session-ended", () => {
     const previous = remote;
+    if (previous) syncRemoteDock(previous, false);
     remote = undefined;
     if (previous && !previous.isDestroyed()) {
       let retired = false;
@@ -597,10 +624,24 @@ async function initialize() {
   const controllerSession = electronSession.fromPartition(
     "nearlink-controller",
   );
-  controllerSession.setPermissionRequestHandler((_w, _p, callback) =>
-    callback(false),
+  const canLockPointer = (
+    contents: Electron.WebContents | null,
+    permission: string,
+  ) =>
+    permission === "pointerLock" &&
+    !!remote &&
+    !remote.isDestroyed() &&
+    contents === remote.webContents &&
+    remote.isFocused() &&
+    remote.isVisible() &&
+    runtime.session?.role === "controller" &&
+    runtime.session.state === "connected" &&
+    !runtime.session.viewOnly;
+  controllerSession.setPermissionRequestHandler(
+    (contents, permission, callback) =>
+      callback(canLockPointer(contents, permission)),
   );
-  controllerSession.setPermissionCheckHandler(() => false);
+  controllerSession.setPermissionCheckHandler(canLockPointer);
   host = createWindow("host", "", { show: false, width: 640, height: 360 });
   host.webContents.session.setPermissionRequestHandler(
     (webContents, permission, callback) =>
@@ -1129,6 +1170,7 @@ app.on("activate", () => {
 app.on("window-all-closed", () => {});
 app.on("before-quit", (event) => {
   if (!lock) return;
+  if (remote) syncRemoteDock(remote, false);
   if (quitIntent.shouldKeepRunning(process.platform, lock)) {
     event.preventDefault();
     for (const win of BrowserWindow.getAllWindows())

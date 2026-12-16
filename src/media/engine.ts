@@ -7,7 +7,7 @@ import type {
   SessionInfo,
   Snapshot,
 } from "../shared/protocol";
-import { AdaptiveQuality } from "./adaptive";
+import { AdaptiveQuality, withVideoStartRate } from "./adaptive";
 import { LatestMotionSender, BoundedInputReceiver } from "./input";
 import { inputSchema } from "../shared/protocol";
 import { FrameTimings, InputFeedback } from "./feedback";
@@ -77,6 +77,7 @@ export class ChromiumMediaEngine implements MediaEngine {
   private probeId = 0;
   private inputProbesSupported = false;
   private appliedFeedbackSupported = false;
+  relativePointerSupported = false;
   private buttonOrderingSupported = false;
   private lastButtonSeq = 0;
   private inputFeedback = new InputFeedback();
@@ -304,6 +305,7 @@ export class ChromiumMediaEngine implements MediaEngine {
           }
           if (m.type === "input-capabilities" && m.v === 1) {
             this.inputProbesSupported = true;
+            this.relativePointerSupported = m.relativePointer === true;
             this.appliedFeedbackSupported = m.applied === true;
             this.buttonOrderingSupported = m.buttonOrdering === true;
           }
@@ -348,7 +350,10 @@ export class ChromiumMediaEngine implements MediaEngine {
       await this.preferCodecs(pc, info);
       if (this.pc !== pc) return;
       await pc.setLocalDescription(await pc.createOffer());
-      this.send("offer", pc.localDescription?.toJSON());
+      const offer = pc.localDescription?.toJSON();
+      if (offer?.sdp && this.adaptive && info.remotePlatform === "win32")
+        offer.sdp = withVideoStartRate(offer.sdp, this.adaptive.bitrate);
+      this.send("offer", offer);
       this.observeFrames();
     } else {
       let lastFeedbackAt = -Infinity;
@@ -391,6 +396,7 @@ export class ChromiumMediaEngine implements MediaEngine {
                 type: "input-capabilities",
                 v: 1,
                 applied: true,
+                relativePointer: window.nearlink.platform === "win32",
                 buttonOrdering: true,
               }),
             );
@@ -916,6 +922,12 @@ export class ChromiumMediaEngine implements MediaEngine {
   }
   input(event: InputEvent) {
     if (!this.info || this.info.viewOnly) return;
+    if (
+      (event.type === "relative" ||
+        (event.type === "button" && event.relative)) &&
+      !this.relativePointerSupported
+    )
+      return;
     if (this.desktopEpoch)
       event = { ...event, desktopEpoch: this.desktopEpoch };
     if (event.type === "move") {
@@ -939,7 +951,8 @@ export class ChromiumMediaEngine implements MediaEngine {
     // Reserve space on the ordered lane for the up events that end a drag.
     if (
       this.control?.readyState === "open" &&
-      this.control.bufferedAmount < (mustRelease ? 128 : 64) * 1024
+      this.control.bufferedAmount <
+        (mustRelease ? 128 : event.type === "relative" ? 2 : 64) * 1024
     ) {
       this.control.send(JSON.stringify(event));
       if (
@@ -1091,6 +1104,16 @@ export class ChromiumMediaEngine implements MediaEngine {
                   frames) *
                 1000
               : 0;
+          // A rolling QP reveals compression during motion even when pixel
+          // dimensions and packet loss are unchanged. Some decoders omit it.
+          if (
+            frames > 0 &&
+            typeof s.qpSum === "number" &&
+            typeof this.previous.qpSum === "number" &&
+            s.qpSum >= this.previous.qpSum
+          )
+            m.averageQp = (s.qpSum - this.previous.qpSum) / frames;
+          this.previous.qpSum = s.qpSum;
           m.decoder = s.decoderImplementation ?? "未报告";
           m.hardwareDecode = s.powerEfficientDecoder ?? null;
           const received =
@@ -1274,6 +1297,7 @@ export class ChromiumMediaEngine implements MediaEngine {
     this.inputRtt = undefined;
     this.inputProbesSupported = false;
     this.appliedFeedbackSupported = false;
+    this.relativePointerSupported = false;
     this.buttonOrderingSupported = false;
     this.lastButtonSeq = 0;
     this.inputFeedback.clear();

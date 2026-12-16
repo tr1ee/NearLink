@@ -107,6 +107,7 @@ export type Metrics = {
   renderFps: number;
   bitrate: number;
   bitrateLimit?: number;
+  averageQp?: number;
   rttMs: number;
   loss: number;
   encodeMs: number;
@@ -179,6 +180,10 @@ export type InputButtonStats = {
   alreadyUp?: number;
   trayClicks?: number;
   deferredDowns?: number;
+  keyEvents?: number;
+  appliedKeys?: number;
+  relativeMoves?: number;
+  appliedRelativeMoves?: number;
 };
 export const inputSchema = z
   .discriminatedUnion("type", [
@@ -190,7 +195,13 @@ export const inputSchema = z
       afterButton: z.number().int().nonnegative().optional(),
     }),
     z.object({
+      type: z.literal("relative"),
+      dx: z.number().int().min(-2000).max(2000),
+      dy: z.number().int().min(-2000).max(2000),
+    }),
+    z.object({
       type: z.literal("button"),
+      relative: z.boolean().optional(),
       seq: z.number().int().nonnegative().optional(),
       button: z.number().int().min(0).max(2),
       down: z.boolean(),
@@ -205,6 +216,7 @@ export const inputSchema = z
     z.object({
       type: z.literal("key"),
       code: z.string().max(40),
+      physical: z.boolean().optional(),
       down: z.boolean(),
     }),
     z.object({ type: z.literal("text"), text: z.string().max(4096) }),
@@ -228,6 +240,7 @@ export type MediaSignal = {
 export interface NearLinkAPI {
   invoke<T = any>(method: string, ...args: any[]): Promise<T>;
   on(topic: string, listener: (payload: any) => void): () => void;
+  platform?: string;
   windowKind: string;
   peerId: string;
 }

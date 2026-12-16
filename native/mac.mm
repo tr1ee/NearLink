@@ -1,5 +1,6 @@
 #import <ApplicationServices/ApplicationServices.h>
 #import <Foundation/Foundation.h>
+#import <AppKit/AppKit.h>
 #import <CoreAudio/CoreAudio.h>
 #import <CoreAudio/AudioHardwareTapping.h>
 #import <CoreAudio/CATapDescription.h>
@@ -74,5 +75,31 @@ static napi_value LocalButtons(napi_env env, napi_callback_info) {
   napi_create_uint32(env, mask, &result);
   return result;
 }
-static napi_value Init(napi_env env,napi_value exports){napi_property_descriptor props[]={{"input",0,Input,0,0,0,napi_default,0},{"startAudio",0,StartAudio,0,0,0,napi_default,0},{"stopAudio",0,StopAudio,0,0,0,napi_default,0},{"localButtons",0,LocalButtons,0,0,0,napi_default,0}};napi_define_properties(env,exports,sizeof(props)/sizeof(props[0]),props);napi_add_env_cleanup_hook(env,Cleanup,nullptr);return exports;}
+// Electron's simple fullscreen allows the Dock to slide over a remote
+// taskbar. Override only presentation bits, only on the AppKit main thread.
+static napi_value SetRemoteDock(napi_env env,napi_callback_info info) {
+  size_t argc=1; napi_value args[1];
+  napi_get_cb_info(env,info,&argc,args,nullptr,nullptr);
+  if(!argc || ![NSThread isMainThread] || !NSApp) return JSBool(env,false);
+  const bool hidden=Bool(env,args[0],"hidden");
+  static bool active=false;
+  static NSApplicationPresentationOptions saved=NSApplicationPresentationDefault;
+  const auto mask=NSApplicationPresentationAutoHideDock | NSApplicationPresentationHideDock |
+                  NSApplicationPresentationAutoHideMenuBar | NSApplicationPresentationHideMenuBar;
+  const auto hide=NSApplicationPresentationHideDock | NSApplicationPresentationHideMenuBar;
+  @try {
+    auto current=NSApp.presentationOptions;
+    if(hidden) {
+      if(!active) saved=current & mask;
+      NSApp.presentationOptions=(current & ~mask) | hide;
+    } else if(active && (current & mask)==hide) {
+      NSApp.presentationOptions=(current & ~mask) | saved;
+    }
+    active=hidden;
+    return JSBool(env,!hidden || (NSApp.presentationOptions & mask)==hide);
+  } @catch(NSException *exception) {
+    return JSBool(env,false);
+  }
+}
+static napi_value Init(napi_env env,napi_value exports){napi_property_descriptor props[]={{"setRemoteDock",0,SetRemoteDock,0,0,0,napi_default,0},{"input",0,Input,0,0,0,napi_default,0},{"startAudio",0,StartAudio,0,0,0,napi_default,0},{"stopAudio",0,StopAudio,0,0,0,napi_default,0},{"localButtons",0,LocalButtons,0,0,0,napi_default,0}};napi_define_properties(env,exports,sizeof(props)/sizeof(props[0]),props);napi_add_env_cleanup_hook(env,Cleanup,nullptr);return exports;}
 NAPI_MODULE(NODE_GYP_MODULE_NAME,Init)

@@ -29,6 +29,8 @@ for (const arch of arches) {
       "-framework",
       "Foundation",
       "-framework",
+      "AppKit",
+      "-framework",
       "ApplicationServices",
       "-framework",
       "CoreAudio",

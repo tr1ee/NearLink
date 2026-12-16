@@ -70,7 +70,10 @@ class DesktopServiceClient {
     auto p=packet(command.type=="release"?desktopservice::Operation::release:desktopservice::Operation::input);
     auto& input=p.input;input.sequence=1;input.op=inputwire::Op::input;
     memcpy(input.authority,authority_.data(),authority_.size());
-    if(command.type=="move")input.kind=inputwire::Kind::move;
+    if(command.type=="relative")input.kind=inputwire::Kind::relative;
+    else if(command.type=="relativeButton")input.kind=inputwire::Kind::relativeButton;
+    else if(command.type=="scanKey")input.kind=inputwire::Kind::scanKey;
+    else if(command.type=="move")input.kind=inputwire::Kind::move;
     else if(command.type=="button")input.kind=inputwire::Kind::button;
     else if(command.type=="wheel")input.kind=inputwire::Kind::wheel;
     else if(command.type=="key")input.kind=inputwire::Kind::key;

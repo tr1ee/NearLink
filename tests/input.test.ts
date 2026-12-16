@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { LatestMotionSender, BoundedInputReceiver } from "../src/media/input";
-import { AdaptiveQuality } from "../src/media/adaptive";
+import { AdaptiveQuality, withVideoStartRate } from "../src/media/adaptive";
 import type { InputEvent, Metrics } from "../src/shared/protocol";
 const move = (seq: number): InputEvent & { type: "move" } => ({
   type: "move",
@@ -342,11 +342,11 @@ test("1080p源不使用4K码率预算，发送排队持续增加时先降码率"
     { height: 2160, fps: 60, auto: true },
     { pixels: 1920 * 1080, fps: 60 },
   );
-  assert.equal(q.ceiling(), 14e6);
-  assert.equal(q.bitrate, 9.1e6);
+  assert.equal(q.ceiling(), 22e6);
+  assert.equal(q.bitrate, 14.3e6);
   for (let i = 0; i < 3; i++)
     q.sample({ ...metrics, sendQueueMs: 70 }, 10000 + i * 3000);
-  assert(q.bitrate < 9.1e6);
+  assert(q.bitrate < 14.3e6);
   assert.equal(q.height, 2160);
 });
 test("编码过载直接减轻像素负担，不等待多轮无效降码率", () => {
@@ -369,13 +369,13 @@ test("输入回执抖动不应降低画质，只有 RTT 持续上升时保留原
   q.sample({ ...metrics, inputRttMs: 4 }, 10000);
   for (let i = 1; i <= 20; i++)
     q.sample({ ...metrics, inputRttMs: 150 }, 10000 + i * 1000);
-  assert.equal(q.bitrate, 14e6);
+  assert.equal(q.bitrate, 22e6);
   for (let i = 1; i <= 40; i++)
     q.sample({ ...metrics, rttMs: 130 }, 30000 + i * 1000);
   assert.equal(q.height, 2160);
   assert.equal(q.bitrate, q.ceiling() * 0.55);
   for (let i = 1; i <= 15; i++) q.sample(metrics, 70000 + i * 1000);
-  assert.equal(q.bitrate, 14e6);
+  assert.equal(q.bitrate, 22e6);
 });
 
 test("1080p 服务源跳过无效画质档位，过载解除后回到原生上限", () => {
@@ -393,5 +393,53 @@ test("1080p 服务源跳过无效画质档位，过载解除后回到原生上�
   assert.equal(q.height, 720);
   q.sample(metrics, 22000);
   assert.equal(q.height, 2160);
-  assert.equal(q.bitrate, 9.1e6);
+  assert.equal(q.bitrate, 14.3e6);
+});
+
+test("原生清晰为动态场景保留带宽，30 fps 和小屏按源尺寸限制", () => {
+  const q = (fps: 30 | 60, pixels: number) =>
+    new AdaptiveQuality({ height: 2160, fps, auto: false }, { pixels, fps });
+  assert.equal(q(60, 1920 * 1080).bitrate, 22e6);
+  assert.equal(q(30, 1920 * 1080).bitrate, 11e6);
+  assert.equal(q(60, 1280 * 720).bitrate, 9e6);
+  assert.equal(q(60, 3840 * 2160).bitrate, 60e6);
+});
+test("相对位移在同一桌面累加，不跨越按键或桌面切换", async () => {
+  const applied: InputEvent[] = [];
+  const receiver = new BoundedInputReceiver(
+    async (event) => {
+      applied.push(event);
+      return true;
+    },
+    (error) => {
+      throw error;
+    },
+  );
+  const delta = (dx: number, desktopEpoch = 1) =>
+    receiver.push({ type: "relative", dx, dy: -dx, desktopEpoch });
+  delta(1);
+  delta(3);
+  delta(7);
+  delta(5, 2);
+  receiver.push({ type: "key", code: "KeyW", down: true, physical: true });
+  delta(4, 2);
+  await tick();
+  assert.deepEqual(
+    applied.map((e) =>
+      e.type === "relative" ? [e.dx, e.dy, e.desktopEpoch] : e.type,
+    ),
+    [[1, -1, 1], [10, -10, 1], [5, -5, 2], "key", [4, -4, 2]],
+  );
+  assert.equal(receiver.coalesced, 1);
+  assert.equal(receiver.buttons.appliedKeys, 1);
+  assert.equal(receiver.buttons.appliedRelativeMoves, 4);
+});
+
+test("H264 初始码率不强制最低值，不修改音频和重传负载", () => {
+  const sdp =
+    "v=0\r\nm=audio 9 RTP/AVP 96\r\na=fmtp:96 minptime=10\r\nm=video 9 RTP/AVP 96 97\r\na=rtpmap:96 H264/90000\r\na=fmtp:96 packetization-mode=1\r\na=rtpmap:97 rtx/90000\r\na=fmtp:97 apt=96\r\n";
+  const expected = sdp.replace("mode=1", "mode=1;x-google-start-bitrate=8000");
+  assert.equal(withVideoStartRate(sdp, 14.3e6), expected);
+  assert.equal(withVideoStartRate(expected, 14.3e6), expected);
+  assert.equal(withVideoStartRate(sdp, 3e6), expected.replace("8000", "3000"));
 });

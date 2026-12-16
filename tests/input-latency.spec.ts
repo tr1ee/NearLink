@@ -137,6 +137,7 @@ test("隐藏窗口真实WebRTC：输入反馈、原生分辨率、独立音画�
             quality: { height: 2160, fps: 60, auto: true },
           };
           w.nearlink = {
+            platform: role === "host" ? "win32" : "darwin",
             windowKind: role === "host" ? "host" : "remote",
             peerId: "isolated-peer",
             on(topic: string, fn: any) {
@@ -740,6 +741,71 @@ test("隐藏窗口真实WebRTC：输入反馈、原生分辨率、独立音画�
       metaKey: true,
       shiftKey: true,
     });
+    const game = controller.getByRole("button", { name: "游戏键盘" });
+    await game.evaluate((b: HTMLElement) => b.click());
+    await expect(keyboard).toBeDisabled();
+    await expect(controller.locator("video")).toBeFocused();
+    await controller.keyboard.down("w");
+    await controller.keyboard.down("w");
+    await controller.keyboard.up("w");
+    await expect
+      .poll(() =>
+        host.evaluate(() =>
+          (window as any).applied
+            .filter((e: any) => e.code === "KeyW")
+            .map((e: any) => [e.down, e.physical]),
+        ),
+      )
+      .toEqual([
+        [true, true],
+        [false, true],
+      ]);
+    await controller.keyboard.down("a");
+    await controller.evaluate(() => window.dispatchEvent(new Event("blur")));
+    await expect
+      .poll(() => host.evaluate(() => (window as any).applied.at(-1)?.type))
+      .toBe("release");
+    await controller.keyboard.up("a");
+    // Hidden windows cannot acquire an OS cursor lock. Exercise the DOM
+    // transition and real RTC channel with a deterministic lock owner.
+    await controller.evaluate(() => {
+      const v = document.querySelector("video")!;
+      Object.defineProperty(document, "pointerLockElement", {
+        configurable: true,
+        value: v,
+      });
+      document.dispatchEvent(new Event("pointerlockchange"));
+      v.dispatchEvent(
+        new MouseEvent("mousemove", {
+          movementX: 21,
+          movementY: -17,
+          bubbles: true,
+        }),
+      );
+      for (const type of ["mousedown", "mouseup"])
+        v.dispatchEvent(new MouseEvent(type, { button: 2, bubbles: true }));
+    });
+    await expect
+      .poll(() =>
+        host.evaluate(() =>
+          (window as any).applied
+            .filter((e: any) => e.type === "relative" || e.relative)
+            .map((e: any) =>
+              e.type === "relative" ? [e.dx, e.dy] : [e.button, e.down],
+            ),
+        ),
+      )
+      .toEqual([
+        [21, -17],
+        [2, true],
+        [2, false],
+      ]);
+    await controller.evaluate(() => {
+      Reflect.deleteProperty(document, "pointerLockElement");
+      document.dispatchEvent(new Event("pointerlockchange"));
+    });
+    await game.evaluate((b: HTMLElement) => b.click());
+    await expect(keyboard).toBeFocused();
     const buttonsBefore = await host.evaluate(
       () =>
         (window as any).applied.filter((event: any) => event.type === "button")

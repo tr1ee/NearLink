@@ -128,6 +128,7 @@ const topics = new Set([
   "updates",
 ]);
 contextBridge.exposeInMainWorld("nearlink", {
+  platform: process.platform,
   windowKind: query.get("window") ?? "home",
   peerId: query.get("peer") ?? "",
   invoke,
