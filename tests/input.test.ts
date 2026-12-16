@@ -360,3 +360,38 @@ test("编码过载直接减轻像素负担，不等待多轮无效降码率", ()
   assert.equal(q.fps, 60);
   assert(q.bitrate <= q.ceiling());
 });
+
+test("输入回执抖动不应降低画质，只有 RTT 持续上升时保留原始尺寸和码率下限", () => {
+  const q = new AdaptiveQuality(
+    { height: 2160, fps: 60, auto: true },
+    { pixels: 1920 * 1080, fps: 60 },
+  );
+  q.sample({ ...metrics, inputRttMs: 4 }, 10000);
+  for (let i = 1; i <= 20; i++)
+    q.sample({ ...metrics, inputRttMs: 150 }, 10000 + i * 1000);
+  assert.equal(q.bitrate, 14e6);
+  for (let i = 1; i <= 40; i++)
+    q.sample({ ...metrics, rttMs: 130 }, 30000 + i * 1000);
+  assert.equal(q.height, 2160);
+  assert.equal(q.bitrate, q.ceiling() * 0.55);
+  for (let i = 1; i <= 15; i++) q.sample(metrics, 70000 + i * 1000);
+  assert.equal(q.bitrate, 14e6);
+});
+
+test("1080p 服务源跳过无效画质档位，过载解除后回到原生上限", () => {
+  const q = new AdaptiveQuality(
+    { height: 2160, fps: 60, auto: true },
+    { pixels: 1920 * 1080, fps: 60 },
+  );
+  for (let i = 0; i < 3; i++)
+    q.sample(
+      { ...metrics, encodeFps: 20, encodeMs: 30, qualityReason: "cpu" },
+      10000 + i * 1000,
+    );
+  assert.equal(q.height, 720);
+  for (let i = 1; i < 10; i++) q.sample(metrics, 12000 + i * 1000);
+  assert.equal(q.height, 720);
+  q.sample(metrics, 22000);
+  assert.equal(q.height, 2160);
+  assert.equal(q.bitrate, 9.1e6);
+});

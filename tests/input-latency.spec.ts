@@ -748,9 +748,17 @@ test("隐藏窗口真实WebRTC：输入反馈、原生分辨率、独立音画�
     const midX = videoBox.x + videoBox.width / 2;
     await controller.mouse.move(midX, videoBox.y + videoBox.height / 2);
     await controller.mouse.down();
+    await expect(controller.locator(".remote-video")).toHaveClass(/local-drag/);
+    await expect(controller.locator(".remote-video")).toHaveCSS(
+      "cursor",
+      /crosshair/,
+    );
     // The bottom letterbox is outside the control surface but still in the window.
     await controller.mouse.move(midX, videoBox.y + videoBox.height - 2);
     await controller.mouse.up();
+    await expect(controller.locator(".remote-video")).not.toHaveClass(
+      /local-drag/,
+    );
     await expect(controller.locator(".remote-video")).not.toHaveCSS(
       "cursor",
       "none",

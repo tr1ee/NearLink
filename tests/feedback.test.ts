@@ -79,3 +79,21 @@ test("执行反馈等待原生调用完成，被合并的移动与拒绝的输�
   assert.deepEqual(ack, [1]);
   q.stop();
 });
+
+test("跨机采集时间相差 29 秒时保留真实本地呈现时长", () => {
+  const timings = new FrameTimings();
+  timings.add(
+    31000,
+    frame({
+      expectedDisplayTime: 31000,
+      presentationTime: 30976,
+      receiveTime: 30972,
+      captureTime: 2000,
+    }),
+  );
+  const m = timings.read(31000);
+  assert.equal(m.videoAgeMs, undefined);
+  assert.equal(m.videoAgeP95Ms, undefined);
+  assert.equal(m.receiveToPresentMs, 28);
+  assert.equal(m.submitToDisplayMs, 24);
+});

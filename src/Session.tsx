@@ -226,6 +226,8 @@ export default function Session() {
     const downAt = pressedButtons.current.get(button);
     if (downAt === undefined || downAt > at) return false;
     pressedButtons.current.delete(button);
+    if (!pressedButtons.current.size)
+      video.current?.classList.remove("local-drag");
     buttonPressEpoch.current++;
     engine.current?.input({ type: "button", button, down: false, ...position });
     return true;
@@ -280,7 +282,7 @@ export default function Session() {
     forwarded.current.clear();
     lastRawMouse.current = null;
     keyboardEpoch.current++;
-    video.current?.classList.remove("remote-cursor-only");
+    video.current?.classList.remove("remote-cursor-only", "local-drag");
     if (send && held) engine.current?.release();
   }
   function point(e: { clientX: number; clientY: number }) {
@@ -493,6 +495,7 @@ export default function Session() {
                 ime.current?.focus({ preventScroll: true });
                 buttonPressEpoch.current++;
                 pressedButtons.current.set(e.button, e.timeStamp);
+                e.currentTarget.classList.add("local-drag");
                 engine.current?.input({
                   type: "button",
                   button: e.button as 0 | 1 | 2,
@@ -788,11 +791,13 @@ export default function Session() {
                   value={
                     metrics?.captureFallback
                       ? "Chromium（DXGI 回退）"
-                      : metrics?.captureBackend === "dxgi"
-                        ? "DXGI"
-                        : metrics?.captureBackend === "chromium"
-                          ? "Chromium"
-                          : "—"
+                      : metrics?.captureBackend === "service"
+                        ? "Windows 服务"
+                        : metrics?.captureBackend === "dxgi"
+                          ? "DXGI"
+                          : metrics?.captureBackend === "chromium"
+                            ? "Chromium"
+                            : "—"
                   }
                 />
                 <Metric
@@ -927,6 +932,14 @@ export default function Session() {
                   }
                 />
                 <Metric
+                  label="发送码率上限"
+                  value={
+                    metrics?.bitrateLimit
+                      ? (metrics.bitrateLimit / 1e6).toFixed(1) + " Mbps"
+                      : "未报告"
+                  }
+                />
+                <Metric
                   label="视频编码格式"
                   value={metrics?.videoCodec ?? "未报告"}
                 />
@@ -957,7 +970,9 @@ export default function Session() {
                 视频采用收到即解码的低延迟播放策略，网络抖动时可能增加丢帧。请以实际缓冲和采集到呈现耗时判断效果。
               </p>
               <p className="fine-print">
-                输入执行往返等待被控端原生调用完成；采集到呈现由浏览器时钟估计，未包含输入传输，也不能代替实测操作响应。未报告的数据保留为空。静态桌面会减少发送帧，帧率验收应使用动态画面。
+                输入执行往返等待被控端原生调用完成；采集到呈现由浏览器时钟估计，未包含输入传输，也不能代替实测操作响应。超过
+                5
+                秒的跨机时钟估计不显示。静态桌面会减少发送帧，帧率验收应使用动态画面。
               </p>
               <div className="benchmark-actions">
                 <button

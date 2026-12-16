@@ -1,6 +1,8 @@
 #pragma once
 #include "windows-service-wire.h"
 #include <thread>
+#include <chrono>
+#include "capture-pacing.h"
 #include <atomic>
 #include <mutex>
 #include "windows-desktop-epoch.h"
@@ -40,6 +42,12 @@ inline void captureDesktop(AgentState& state,const std::wstring& desktop,DWORD s
   RECT selected{};bool initialized=false;
   auto clear=[&]{if(original&&canvas)SelectObject(canvas,original);if(bitmap)DeleteObject(bitmap);if(canvas)DeleteDC(canvas);if(screen)ReleaseDC(nullptr,screen);screen=canvas=nullptr;bitmap=nullptr;original=nullptr;pixels=nullptr;};
   const uint32_t epoch=state.epoch.observe(desktop);
+  // A process-local timer avoids changing the system-wide timer resolution.
+  inputsecurity::Handle timer(CreateWaitableTimerExW(nullptr,nullptr,
+    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,TIMER_MODIFY_STATE|SYNCHRONIZE));
+  using Clock=std::chrono::steady_clock;
+  using TimerTicks=std::chrono::duration<int64_t,std::ratio<1,10000000>>;
+  auto started=Clock::now();
   while(!state.stopped&&state.granted&&state.epoch.matches(epoch)&&activeSession(session)&&activeDesktop()==desktop&&
         GetTickCount64()-state.heartbeat.load()<=inputwire::leaseMs) {
     RECT layout;{std::lock_guard<std::mutex> guard(state.layoutMutex);layout=state.layout;}
@@ -70,7 +78,16 @@ inline void captureDesktop(AgentState& state,const std::wstring& desktop,DWORD s
       memcpy(reinterpret_cast<BYTE*>(header)+sizeof(FrameHeader),pixels,header->bytes);
       MemoryBarrier();InterlockedIncrement(&header->generation);
     }
-    Sleep(16);
+    const auto elapsed=std::chrono::duration_cast<TimerTicks>(Clock::now()-started).count();
+    const auto wait=captureWaitTicks(elapsed);
+    if(wait>0) {
+      LARGE_INTEGER due{};due.QuadPart=-wait;
+      if(timer&&SetWaitableTimer(timer.value,&due,0,nullptr,nullptr,FALSE))
+        WaitForSingleObject(timer.value,25);
+      else
+        Sleep(static_cast<DWORD>((wait+9999)/10000));
+    }
+    started=Clock::now();
   }
   clear();SetThreadDesktop(originalDesktop);CloseDesktop(target);
 }

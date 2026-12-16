@@ -1,8 +1,36 @@
+import { captureTask } from "./capture-task";
+
 type WritableVideoTrack = MediaStreamTrack & {
   writable: WritableStream<VideoFrame>;
 };
+type NativeFrame =
+  | ArrayBuffer
+  | {
+      frame: ArrayBuffer;
+      width: number;
+      height: number;
+      epoch: number;
+      secure: boolean;
+    };
 
-/** A readback prototype for comparing 1080p capture with identical WebRTC encoding. */
+// The worker only responds to pulls. Keep one outstanding read, including
+// while Chromium is backpressuring the video writer.
+function readFrame(port: MessagePort): Promise<NativeFrame | undefined> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      port.onmessage = null;
+      reject(Error("采集未返回画面"));
+    }, 1500);
+    port.onmessage = ({ data }) => {
+      clearTimeout(timer);
+      port.onmessage = null;
+      if (data.error) reject(Error("采集已中断"));
+      else resolve(data.frame);
+    };
+    port.postMessage("frame");
+  });
+}
+
 export async function dxgiTrack(
   sessionId: string,
   fps: number,
@@ -18,77 +46,94 @@ export async function dxgiTrack(
     }
   ).MediaStreamTrackGenerator;
   if (!Generator) throw Error("当前 Chromium 无法接入 DXGI 视频帧");
+  signal.throwIfAborted();
   const token = crypto.randomUUID();
-  const closePort = () =>
+  let port: MessagePort | undefined;
+  let ready!: () => void;
+  const connected = new Promise<void>((resolve) => {
+    ready = resolve;
+  });
+  const receive = (event: MessageEvent) => {
+    if (
+      event.source !== window ||
+      event.data?.type !== "nearlink:capture" ||
+      event.data.token !== token ||
+      !event.ports[0] ||
+      port
+    )
+      return;
+    port = event.ports[0];
+    ready();
+  };
+  window.addEventListener("message", receive);
+  const close = () => {
+    port?.close();
     void window.nearlink.invoke("capture.dxgi.close", token).catch(() => {});
+  };
   let track: WritableVideoTrack;
-  signal.addEventListener("abort", closePort, { once: true });
   try {
-    await window.nearlink.invoke("capture.dxgi.open", sessionId, token);
+    await captureTask(
+      Promise.all([
+        window.nearlink.invoke("capture.dxgi.open", sessionId, token),
+        connected,
+      ]),
+      signal,
+      5500,
+      close,
+    );
     signal.throwIfAborted();
     track = new Generator({ kind: "video" });
   } catch (error) {
-    closePort();
+    close();
     throw error;
   } finally {
-    signal.removeEventListener("abort", closePort);
+    window.removeEventListener("message", receive);
   }
   const writer = track.writable.getWriter();
   const period = 1000 / fps;
   let due = performance.now();
-  let lastFrame = performance.now();
+  let lastFrame = due;
+  const active = () => !signal.aborted && track.readyState !== "ended";
   const read = async () => {
-    if (track.readyState === "ended") {
-      closePort();
-      await writer.abort().catch(() => {});
-      return;
-    }
     try {
-      const result = await window.nearlink.invoke<
-        | ArrayBuffer
-        | {
-            frame: ArrayBuffer;
-            width: number;
-            height: number;
-            epoch: number;
-            secure: boolean;
-          }
-        | undefined
-      >("capture.dxgi.frame", token);
-      const structured =
-        result && !(result instanceof ArrayBuffer) ? result : undefined;
-      const bytes = structured?.frame ?? (result as ArrayBuffer | undefined);
-      if (bytes && !isEnded(track)) {
+      if (!active()) return;
+      const result = await readFrame(port!);
+      if (!active()) return;
+      if (result) {
+        const meta = result instanceof ArrayBuffer ? undefined : result;
+        const bytes = result instanceof ArrayBuffer ? result : result.frame;
         lastFrame = performance.now();
-        const frame = new VideoFrame(bytes, {
+        const init: VideoFrameBufferInit & { transfer: ArrayBuffer[] } = {
           format: "BGRX",
-          codedWidth: structured?.width ?? 1920,
-          codedHeight: structured?.height ?? 1080,
-          timestamp: Math.round(performance.now() * 1000),
-        });
+          codedWidth: meta?.width ?? 1920,
+          codedHeight: meta?.height ?? 1080,
+          timestamp: Math.round(lastFrame * 1000),
+          transfer: [bytes],
+        };
+        const frame = new VideoFrame(bytes, init);
         try {
           await writer.write(frame);
-          if (structured) onDesktop?.(structured.epoch, structured.secure);
+          if (meta && active()) onDesktop?.(meta.epoch, meta.secure);
         } finally {
           frame.close();
         }
-        due = Math.max(due + period, performance.now() - period);
+        due = Math.max(due + period, lastFrame);
       }
       if (onDesktop && performance.now() - lastFrame > 5000)
         throw Error("服务采集未更新");
-      setTimeout(read, bytes ? Math.max(0, due - performance.now() - 4) : 2);
+      if (active())
+        setTimeout(read, result ? Math.max(0, due - performance.now() - 4) : 2);
     } catch {
-      const active = !isEnded(track);
-      closePort();
+      const failed = active();
       track.stop();
-      await writer.abort().catch(() => {});
-      if (active) onFailure(track);
+      if (failed) onFailure(track);
+    } finally {
+      if (!active()) {
+        close();
+        await writer.abort().catch(() => {});
+      }
     }
   };
   setTimeout(read, 0);
   return track;
-}
-
-function isEnded(track: MediaStreamTrack) {
-  return track.readyState === "ended";
 }

@@ -14,9 +14,12 @@ export class FrameTimings {
         ? value
         : undefined;
     };
+    // Some remote clock estimates are offset by tens of seconds. Do not
+    // subtract an assumed offset or suppress independent local timings.
+    const age = delay(frame.expectedDisplayTime, frame.captureTime);
     this.samples.push({
       at: now,
-      age: delay(frame.expectedDisplayTime, frame.captureTime),
+      age: age !== undefined && age <= 5000 ? age : undefined,
       local: delay(frame.expectedDisplayTime, frame.receiveTime),
       receiveToSubmit: delay(frame.presentationTime, frame.receiveTime),
       submitToDisplay: delay(frame.expectedDisplayTime, frame.presentationTime),

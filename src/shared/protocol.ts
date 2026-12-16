@@ -106,6 +106,7 @@ export type Metrics = {
   decodeFps: number;
   renderFps: number;
   bitrate: number;
+  bitrateLimit?: number;
   rttMs: number;
   loss: number;
   encodeMs: number;

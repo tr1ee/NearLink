@@ -3,6 +3,7 @@
 #include "../native/windows-service-auth.h"
 #include "../native/windows-desktop-epoch.h"
 #include <cassert>
+#include "../native/capture-pacing.h"
 #include <fstream>
 #include <sstream>
 #include <cstdio>
@@ -22,6 +23,9 @@ static void desktopEpochIsolation() {
 }
 int wmain(int argc,wchar_t** argv) {
   desktopEpochIsolation();
+  assert(captureWaitTicks(0)==166666);
+  assert(captureWaitTicks(100000)==66666);
+  assert(captureWaitTicks(200000)==0);
   using namespace desktopservice;
   Request request;request.sequence=1;request.operation=Operation::hello;strcpy_s(request.authority,"deadbeef");
   assert(valid(request,0));assert(!valid(request,1));

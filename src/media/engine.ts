@@ -11,7 +11,7 @@ import { AdaptiveQuality } from "./adaptive";
 import { LatestMotionSender, BoundedInputReceiver } from "./input";
 import { inputSchema } from "../shared/protocol";
 import { FrameTimings, InputFeedback } from "./feedback";
-import { captureSize } from "../shared/geometry";
+import { captureSize, serviceScale } from "../shared/geometry";
 import { captureTask } from "./capture-task";
 import { dxgiTrack } from "./dxgi";
 import type { MediaStage } from "../shared/media-diagnostics";
@@ -167,7 +167,7 @@ export class ChromiumMediaEngine implements MediaEngine {
         if (
           !v &&
           track?.readyState === "ended" &&
-          this.captureModes.get(track)?.backend === "dxgi"
+          this.captureModes.get(track)?.backend !== "chromium"
         )
           this.recoverDxgi(track);
       }),
@@ -887,7 +887,14 @@ export class ChromiumMediaEngine implements MediaEngine {
     if (!p.encodings?.length) p.encodings = [{}];
     p.encodings[0].maxBitrate = this.adaptive.bitrate;
     p.encodings[0].maxFramerate = this.adaptive.fps;
-    p.encodings[0].scaleResolutionDownBy = 1;
+    const track = this.videoSender.track;
+    const display = this.info?.displays.find(
+      (d) => d.id === this.info?.displayId,
+    );
+    p.encodings[0].scaleResolutionDownBy =
+      track && display && this.captureModes.get(track)?.backend === "service"
+        ? serviceScale(display, this.adaptive.height)
+        : 1;
     // Chromium's autonomous 3/4 scaling can produce odd dimensions on Retina
     // sources, which hardware H.264 rejects. Our aligned, bounded adaptation
     // owns resolution changes; the transport must preserve those dimensions.
@@ -999,12 +1006,13 @@ export class ChromiumMediaEngine implements MediaEngine {
       );
       m.seconds = (now - this.started) / 1000;
       m.targetFps = this.info.quality.fps;
+      m.bitrateLimit = this.adaptive?.bitrate;
       const captureTrack = this.stream?.getVideoTracks()[0];
       const captureMode = captureTrack && this.captureModes.get(captureTrack);
       m.captureBackend = captureMode?.backend;
       m.captureFallback = captureMode?.fallback;
       m.configuredFps =
-        captureMode?.backend === "dxgi"
+        captureMode && captureMode.backend !== "chromium"
           ? captureMode.fps
           : captureTrack?.getSettings().frameRate;
       report.forEach((s: any) => {
@@ -1170,6 +1178,7 @@ export class ChromiumMediaEngine implements MediaEngine {
         this.renderAt = this.renderFrames;
         if (this.remoteMetrics) {
           m.targetFps = this.remoteMetrics.targetFps;
+          m.bitrateLimit = this.remoteMetrics.bitrateLimit;
           m.configuredFps = this.remoteMetrics.configuredFps;
           m.captureFps = this.remoteMetrics.captureFps;
           m.captureBackend = this.remoteMetrics.captureBackend;
@@ -1206,8 +1215,9 @@ export class ChromiumMediaEngine implements MediaEngine {
             // Changing only the bitrate must not reconfigure desktop capture.
             // Re-applying identical constraints can interrupt its frame clock.
             if (
-              change.height !== previousQuality?.height ||
-              change.fps !== previousQuality?.fps
+              this.captureModes.get(track)?.backend === "chromium" &&
+              (change.height !== previousQuality?.height ||
+                change.fps !== previousQuality?.fps)
             )
               await captureTask(
                 track.applyConstraints({

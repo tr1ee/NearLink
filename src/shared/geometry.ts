@@ -35,3 +35,14 @@ export function videoPoint(
     y = (clientY - rect.top - (rect.height - h) / 2) / h;
   return x < 0 || x > 1 || y < 0 || y > 1 ? null : { x, y };
 }
+
+// Service frames are always native-sized. Unlike getUserMedia tracks, a
+// MediaStreamTrackGenerator has no desktop capturer to apply constraints to.
+export function serviceScale(display: DisplayInfo, heightLimit: number) {
+  const size = captureSize(display, heightLimit);
+  return Math.max(
+    1,
+    Math.round(display.width * display.scale) / size.width,
+    Math.round(display.height * display.scale) / size.height,
+  );
+}

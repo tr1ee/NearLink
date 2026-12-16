@@ -3,14 +3,7 @@ import type { InputResult } from "../src/shared/protocol";
 const query = new URLSearchParams(globalThis.location.search);
 let inputPort: MessagePort | undefined;
 let inputId = 0;
-let dxgi:
-  | {
-      token: string;
-      port?: MessagePort;
-      framePending?: boolean;
-      ready: (port: MessagePort) => void;
-    }
-  | undefined;
+let captureToken: string | undefined;
 const pendingInput = new Map<
   number,
   {
@@ -30,14 +23,15 @@ const clearInput = () => {
 if (query.get("window") === "host") {
   ipcRenderer.on("nearlink:dxgi-port", (event, token) => {
     const port = event.ports[0];
-    const capture = dxgi;
-    if (!capture || capture.token !== token) {
+    if (typeof token !== "string" || token !== captureToken) {
       port.close();
       return;
     }
-    capture.port = port;
-    port.start();
-    capture.ready(port);
+    captureToken = undefined;
+    // Only the isolated host window receives this per-session, frame-only
+    // port. Passing the port once avoids cloning every full frame through
+    // contextBridge. The main process still owns authorization and teardown.
+    window.postMessage({ type: "nearlink:capture", token }, "*", [port]);
   });
   ipcRenderer.on("nearlink:input-port", (event) => {
     inputPort?.close();
@@ -74,58 +68,11 @@ if (query.get("window") === "host") {
 }
 function invoke(method: string, ...args: any[]) {
   if (query.get("window") === "host" && method === "capture.dxgi.open") {
-    const [sessionId, token] = args;
-    dxgi?.port?.close();
-    let ready!: (port: MessagePort) => void;
-    const port = new Promise<MessagePort>((resolve) => {
-      ready = resolve;
-    });
-    dxgi = { token, ready };
-    return ipcRenderer
-      .invoke("nearlink:invoke", method, sessionId, token)
-      .then(() => {
-        return new Promise<boolean>((resolve, reject) => {
-          const timer = setTimeout(
-            () => reject(Error("DXGI 通道尚未就绪")),
-            1000,
-          );
-          void port.then(() => {
-            clearTimeout(timer);
-            resolve(true);
-          });
-        });
-      });
+    captureToken = args[1];
   }
   if (query.get("window") === "host" && method === "capture.dxgi.close") {
-    if (dxgi?.token === args[0]) {
-      dxgi?.port?.close();
-      dxgi = undefined;
-    }
+    if (captureToken === args[0]) captureToken = undefined;
     return Promise.resolve();
-  }
-  if (query.get("window") === "host" && method === "capture.dxgi.frame") {
-    const capture = dxgi;
-    if (!capture?.port || capture.token !== args[0] || capture.framePending)
-      return Promise.reject(Error("DXGI 通道不可用"));
-    const port = capture.port;
-    capture.framePending = true;
-    return new Promise<ArrayBuffer | undefined>((resolve, reject) => {
-      const fail = () => {
-        clearTimeout(timer);
-        port.onmessage = null;
-        capture.framePending = false;
-        reject(Error("DXGI 采集未返回画面"));
-      };
-      const timer = setTimeout(fail, 1500);
-      port.onmessage = ({ data }) => {
-        clearTimeout(timer);
-        port.onmessage = null;
-        capture.framePending = false;
-        if (data.error) reject(Error("DXGI 采集已中断"));
-        else resolve(data.frame);
-      };
-      port.postMessage("frame");
-    });
   }
   if (
     query.get("window") === "host" &&

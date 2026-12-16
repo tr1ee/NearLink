@@ -10,7 +10,12 @@ import {
 } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { mapPoint, videoPoint, captureSize } from "../src/shared/geometry";
+import {
+  mapPoint,
+  videoPoint,
+  captureSize,
+  serviceScale,
+} from "../src/shared/geometry";
 test("4K为原生上限，1080p不放大，超宽和竖屏保持比例", () => {
   const d = {
     id: "1",
@@ -201,4 +206,22 @@ test("文件夹快捷位置使用系统传入的真实目录并排除不存在�
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("Windows 服务原始帧按上限缩放，支持竖屏、DPI 和不放大", () => {
+  const d = {
+    id: "1",
+    name: "screen",
+    width: 1920,
+    height: 1080,
+    scale: 1,
+    refreshRate: 60,
+    x: 0,
+    y: 0,
+    rotation: 0,
+  };
+  assert.equal(serviceScale(d, 2160), 1);
+  assert.equal(serviceScale(d, 720), 1.5);
+  assert.equal(serviceScale({ ...d, scale: 2 }, 1080), 2);
+  assert.equal(serviceScale({ ...d, width: 1080, height: 1920 }, 720), 1.5);
 });
