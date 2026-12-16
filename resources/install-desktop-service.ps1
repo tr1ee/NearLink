@@ -68,7 +68,8 @@ foreach($file in $plan.files){
   Copy-Item -LiteralPath $file.source -Destination $destination
   if((Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash.ToLowerInvariant() -ne $file.sha256){throw 'Copied file digest mismatch.'}
 }
-$client=Join-Path $target 'Client\electron.exe'
+$clientName=if(@($plan.files | Where-Object target -eq 'Client/NearLink.exe').Count -eq 1){'Client\NearLink.exe'}else{'Client\electron.exe'}
+$client=Join-Path $target $clientName
 & icacls.exe $target /setowner '*S-1-5-32-544' /T /C /Q | Out-Null
 if($LASTEXITCODE -ne 0){throw 'Cannot protect installed file ownership.'}
 $clientHash=(Get-FileHash -LiteralPath $client -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -77,7 +78,7 @@ $policy=@($sid.Value,$plan.host,$clientHash,($plan.peers -join ','),$profile) -j
 $existing=Get-Service -Name NearLinkDesktopService -ErrorAction SilentlyContinue
 if($existing){
   $oldPid=(Get-CimInstance Win32_Service -Filter "Name='NearLinkDesktopService'").ProcessId
-  $clients=@(Get-CimInstance Win32_Process | Where-Object { $_.ParentProcessId -eq $oldPid -and $_.ExecutablePath -like ($base+'\*\Client\electron.exe') })
+  $clients=@(Get-CimInstance Win32_Process | Where-Object { $_.ParentProcessId -eq $oldPid -and ($_.ExecutablePath -like ($base+'\*\Client\electron.exe') -or $_.ExecutablePath -like ($base+'\*\Client\NearLink.exe')) })
   Stop-Service -Name NearLinkDesktopService -Force;$existing.WaitForStatus('Stopped',[TimeSpan]::FromSeconds(15))
   foreach($client in $clients){
     $current=Get-CimInstance Win32_Process -Filter "ProcessId=$($client.ProcessId)" -ErrorAction SilentlyContinue

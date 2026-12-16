@@ -143,6 +143,12 @@ struct Agent {
     return released;
   }
 };
+bool looseClient() {
+  return GetFileAttributesW((root+L"\\Client\\app\\package.json").c_str())!=INVALID_FILE_ATTRIBUTES;
+}
+std::wstring clientExecutable() {
+  return root+(looseClient()?L"\\Client\\electron.exe":L"\\Client\\NearLink.exe");
+}
 bool clientAllowed(HANDLE pipe,DWORD& session,inputsecurity::Handle& process) {
   ULONG pid=0;if(!GetNamedPipeClientProcessId(pipe,&pid)||!ProcessIdToSessionId(pid,&session)||
      !session||session!=WTSGetActiveConsoleSessionId())return false;
@@ -154,7 +160,7 @@ bool clientAllowed(HANDLE pipe,DWORD& session,inputsecurity::Handle& process) {
   if(snapshot&&Process32FirstW(snapshot.value,&entry))do{if(entry.th32ProcessID==pid){child=entry.th32ParentProcessID==GetProcessId(clientApp.value);break;}}while(Process32NextW(snapshot.value,&entry));
   if(!child)return false;
   wchar_t filename[32768]{};DWORD size=ARRAYSIZE(filename);
-  const auto expected=root+L"\\Client\\electron.exe";
+  const auto expected=clientExecutable();
   if(!QueryFullProcessImageNameW(process.value,0,filename,&size)||_wcsicmp(filename,expected.c_str())||
      !inputsecurity::protectedObject(root+L"\\Client")||!inputsecurity::protectedObject(expected))return false;
   inputsecurity::Handle image(CreateFileW(expected.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
@@ -182,9 +188,9 @@ void startClient() {
     environment.insert(environment.end(),value.begin(),value.end());environment.push_back(0);
   }
   const auto data=L"NEARLINK_USER_DATA="+profile;environment.insert(environment.end(),data.begin(),data.end());environment.push_back(0);environment.push_back(0);
-  const auto executable=root+L"\\Client\\electron.exe";
+  const auto executable=clientExecutable();
   std::wstring command=L"\""+executable+L"\"";
-  if(GetFileAttributesW((root+L"\\Client\\app\\package.json").c_str())!=INVALID_FILE_ATTRIBUTES)
+  if(looseClient())
     command+=L" \""+root+L"\\Client\\app\"";
   if(!interactiveStart)command+=L" --background";
   STARTUPINFOW startup{sizeof(startup)};wchar_t desktop[]=L"WinSta0\\Default";startup.lpDesktop=desktop;

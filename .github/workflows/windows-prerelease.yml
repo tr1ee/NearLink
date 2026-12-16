@@ -37,7 +37,9 @@ jobs:
           cl /nologo /std:c++17 /EHsc /utf-8 tests/windows-input-access.test.cc /Fowork/service-build/input-access-test.obj /Fework/service-build/input-access-tests.exe /link user32.lib advapi32.lib
           if errorlevel 1 exit /b %errorlevel%
           work\service-build\input-access-tests.exe
-      - run: npx playwright test tests/input-worker.spec.ts tests/capture-worker.spec.ts tests/native-track.spec.ts --reporter=list
+      - run: npx playwright test tests/input-worker.spec.ts tests/capture-worker.spec.ts tests/native-track.spec.ts tests/packaged-service-client.spec.ts --reporter=list
+        env:
+          NEARLINK_TEST_PACKAGED_CLIENT: work/package.noindex/win-unpacked/NearLink.exe
       - name: Validate actual installer in ephemeral runner
         run: node scripts/validate-windows-prerelease.mjs
       - uses: actions/upload-artifact@v4

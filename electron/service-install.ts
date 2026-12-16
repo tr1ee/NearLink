@@ -52,7 +52,9 @@ export async function prepareDesktopServiceInstall(
     await walk(path.dirname(process.execPath), "Client");
     const exe = files.find((f) => f.source === process.execPath);
     if (!exe) throw Error("找不到实际主程序");
-    exe.target = "Client/electron.exe";
+    // Electron uses the executable name to identify a development runtime.
+    // Renaming a packaged client to electron.exe makes app.isPackaged false.
+    exe.target = "Client/NearLink.exe";
   } else {
     await walk(path.dirname(process.execPath), "Client");
     for (const folder of ["dist", "dist-electron", "resources"])
